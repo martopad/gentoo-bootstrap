@@ -1,0 +1,180 @@
+# gentoo-bootstrap — example configuration
+#
+# Config-as-data that the skills (AI) and scripts (deterministic helpers)
+# read. Field names mirror the Rust reference implementation
+# (server-setup-live/src/config.rs) one-to-one; syntax is NOML (TOML-like):
+# top-level scalars are UPPERCASE, the optional per-run keys are lowercase,
+# tables are [TABLE] sections and partition entries are [[PARTITIONS]].
+#
+# Validation rules enforced by the skills/scripts (mirroring the Rust
+# validator):
+#   - PRIMARY_DRIVE must start with /dev/.
+#   - PROFILE must be a real eselect profile path containing '/' —
+#     the legacy sentinels "stable" / "default" are rejected.
+#   - Flat layout (no [LVM] table) requires an "efi" and a "root"
+#     partition; only efi/swap/root roles are supported.
+#   - LVM layout ([LVM] table present) requires PARTITIONS to be exactly
+#     [efi, lvm] in that order.
+#   - A present-but-empty NETWORK SSID or PASSWORD fails validation early
+#     (populate the value, or delete the line for an open network).
+
+# ---------------------------------------------------------------------------
+# Core
+# ---------------------------------------------------------------------------
+# Opaque value the caller injects; required, passed through, not interpreted.
+INJECTED = "example"
+
+# Stage3 image: a local path or an http(s) URL. A pinned build — the
+# fetch script verifies its sha256 (do NOT adopt "latest autobuild").
+IMAGE = "/mnt/stage3-amd64-systemd-20261025T170057Z.tar.xz"
+
+# Pinned sha256 of IMAGE — the stage3-fetch.sh contract requires it as an
+# argument. The Rust app derived it from `{IMAGE}.sha256`; the migrated script
+# takes it explicitly, so it is config (pin it together with IMAGE).
+# CHECKSUM = "<64-hex-digest>"
+
+# Where the target root is mounted on the host ($ROOT).
+ARGPY = "/mnt/gentoo"
+
+# The device to provision. The only disk-data-destroying path in this
+# repo asserts THIS exact device identity before wiping (device-identity
+# gate); a populated drive is refused unless --force is given.
+# Tiered testing: point this at a loop device (e.g. /dev/loop0).
+PRIMARY_DRIVE = "/dev/sdb"
+
+# The real eselect profile path; its major.minor version must match the
+# stage's (e.g. 23.0 for the 23.0 systemd stage).
+PROFILE = "default/linux/amd64/23.0/systemd"
+
+TIMEZONE = "UTC"
+HOSTNAME = "example-host"
+
+# The single SSH public key deployed for access (S6).
+SSH_PUBLIC_KEY = "ssh-ed25519 AAAA...your-public-key"
+
+# ---------------------------------------------------------------------------
+# Per-run options (optional, lowercase keys — must stay top-level, before
+# any [TABLE], so a NOML/TOML parser does not fold them into a table)
+# ---------------------------------------------------------------------------
+# Global timeout (seconds) for in-chroot commands; every chroot-phase.sh
+# exec is bounded so a hung emerge is killable.
+# global_timeout = 3600
+# Per-package overrides (seconds).
+# package_timeouts = {
+#     "sys-kernel/linux-firmware" = 7200,
+# }
+
+# --- Binary package host (S4: /etc/portage/binhost.cfg) ---
+# The [gentoo] section (sync-uri) is always written; the optional
+# [gentoo-x86-64-v2] / [gentoo-x86-64-v3] sections select which x86-64-vN
+# CPU feature level the binhost binaries are built for.
+# NEW in this migration (was hardcoded in the Rust app): the base URL is
+# explicit config. The v1/v2/v3 sync-uris are derived from it:
+#   <binhost_url>              (v1)
+#   <binhost_url>...x86-64-v2/ (v2)
+#   <binhost_url>...x86-64-v3/ (v3)
+binhost_url = "https://distfiles.gentoo.org/releases/amd64/binpackages/23.0/x86-64/"
+# Tri-state: ABSENT = auto (decide from the target CPU's capability at
+# install time; detection failure defaults to v1-only), true = force the
+# section on, false = force it off. Omit both to let the installer pick.
+# binpkg_v2 = true
+# binpkg_v3 = false
+
+# --- Environment health gate (S0 preflight / in-chroot) ---
+# Minimum free space (GiB) on the target root required by the in-chroot
+# Environment Health Gate (df -Pk /). Default: 5; lower it to install on a
+# deliberately-small root.
+# min_root_free_gb = 5
+
+# ---------------------------------------------------------------------------
+# Network (S8: NetworkManager keyfile + systemd-resolved)
+# ---------------------------------------------------------------------------
+[NETWORK]
+# Interface name. A `wl*` name = wifi, anything else = ethernet; the name
+# also picks the NetworkManager keyfile name. The profile is NOT bound to
+# the device name (it applies to any device of that type).
+INTERFACE = "eth0"
+
+# DHCP target. For a static IP, set DHCP = false and fill in
+# IP / GATEWAY / DNS below.
+DHCP = true
+# A static IP must carry its CIDR prefix (e.g. 192.168.1.10/24).
+# IP = "192.168.1.10/24"
+# GATEWAY = "192.168.1.1"
+# DNS = "8.8.8.8"
+
+# WiFi: populate SSID and PASSWORD (PASSWORD may reference an env var,
+# e.g. PASSWORD = "${WIFI_PSK}"). For an OPEN network, DELETE the lines —
+# a present-but-empty value fails validation, it is not "no password".
+# SSID = "my-network"
+# PASSWORD = "my-wpa-psk"
+
+# Only "networkmanager" (or "nm") is accepted: the installer provisions
+# NetworkManager with the default wpa_supplicant backend.
+# WIRELESS_BACKEND = "networkmanager"
+
+# ---------------------------------------------------------------------------
+# Disk layout
+# ---------------------------------------------------------------------------
+# LVM variant (Gentoo Handbook part 4: GPT + LVM): exactly two partitions,
+# [efi, lvm], in that order. The lvm partition is a physical volume
+# (sgdisk type code 8e00, no filesystem of its own).
+[[PARTITIONS]]
+label = "efi"
+size = "1G"
+uuid = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d"
+type = "efi"
+filesystem = "vfat"
+
+[[PARTITIONS]]
+label = "lvm"
+size = "0"
+uuid = "b2c3d4e5-f6a7-4b6c-9d8e-1f2a3b4c5d6e"
+type = "lvm"
+filesystem = "none"
+
+# The [LVM] table describes the volume group and its logical volumes.
+# Omit it (and use the flat variant below) for a classic layout.
+[LVM]
+volume_group = "vg00"
+swap_lv = "swap"
+# swap_size: "auto" sizes the swap LV from the host's RAM (Handbook §4
+# table: <8 GiB RAM -> 4 GiB; >=8 GiB -> 8..16 GiB clamped, rounded up to
+# whole GiB; 4 GiB fallback if the MemTotal probe fails). Use an explicit
+# size ("4G", "8G", ...) when the drive will boot on a DIFFERENT machine
+# than the install host — "auto" would probe the wrong box's RAM.
+swap_size = "auto"
+root_lv = "root"
+root_filesystem = "ext4"
+# true: key /etc/fstab by /dev/vg00/... device paths (default).
+# false: key by PARTUUID=<guid> for the ESP and the filesystem UUID for
+# root — use false when the drive moves between machines (device names
+# are host-specific; GUIDs/UUIDs are stable).
+fstab_device_key = true
+# Optional: pin the PV UUID via pvcreate --uuid; omit to let LVM generate one.
+# pv_uuid = "d4e5f6a7-b8c9-4d8e-bf9a-3b4c5d6e7f8a"
+
+# Flat variant (no [LVM] table): classic [efi, swap, root] layout.
+# Replace the two partitions above with these and delete the [LVM] table.
+# root= goes into /etc/dracut.conf.d/conf.conf for a flat layout.
+#
+# [[PARTITIONS]]
+# label = "efi"
+# size = "512M"
+# uuid = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d"
+# type = "efi"
+# filesystem = "vfat"
+#
+# [[PARTITIONS]]
+# label = "swap"
+# size = "4G"
+# uuid = "b2c3d4e5-f6a7-4b6c-9d8e-1f2a3b4c5d6e"
+# type = "linux"
+# filesystem = "swap"
+#
+# [[PARTITIONS]]
+# label = "root"
+# size = "0"
+# uuid = "c3d4e5f6-a7b8-4c7d-ae8f-2a3b4c5d6e7f"
+# type = "linux"
+# filesystem = "ext4"
