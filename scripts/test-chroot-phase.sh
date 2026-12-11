@@ -24,9 +24,15 @@ echo "== syntax"
 bash -n "$P" || fail "syntax"
 
 echo "== exec ok"
-out=$(bash "$P" exec "$R" -- 'echo EXEC-OK' --config "$C" 2>&1) || fail "exec ok rc"
-grep -q EXEC-OK <<< "$out" || fail "exec ok stdout"
-grep -q 'tracked process group' <<< "$out" || fail "exec ok pgid line"
+# The "tracked process group" line must be on stderr (not stdout — the health
+# gate captures stdout as the probe value; a stdout leak corrupts it).
+out_stderr=$(bash "$P" exec "$R" -- 'echo EXEC-OK' --config "$C" 2>&1 >/dev/null) || fail "exec ok rc"
+out_stdout=$(bash "$P" exec "$R" -- 'echo EXEC-OK' --config "$C" 2>/dev/null) || fail "exec ok rc (stdout)"
+grep -q EXEC-OK <<< "$out_stdout" || fail "exec ok stdout"
+grep -q 'tracked process group' <<< "$out_stderr" || fail "exec ok pgid line on stderr"
+if grep -q 'tracked process group' <<< "$out_stdout"; then
+    fail "exec ok: 'tracked process group' leaked to stdout (health-gate corruption)"
+fi
 
 echo "== exec non-zero exit"
 if bash "$P" exec "$R" -- 'exit 5' --config "$C" >/dev/null 2>&1; then

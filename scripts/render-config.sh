@@ -530,7 +530,7 @@ render_fstab() {
             else
                 printf '%s\t%s\t%s\t%s\t%s\t%s\n' "UUID=$root_uuid" "/" "$root_fs" "defaults,noatime" "0" "1"
             fi
-        } | atomic_write_from_stdin "$root/etc/fstab" 0644
+        } | atomic_write_from_stdin "$root/etc/fstab" 0644 || return 1
 
         log "rendered /etc/fstab (LVM: ESP $([ "$devkey" -eq 0 ] && echo "PARTUUID/device" || echo device), swap $swap_dev, root $root_dev)"
         return 0
@@ -583,7 +583,7 @@ render_fstab() {
             esac
             printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$mount" "$fs" "$opts" "$dump" "$pass"
         done
-    } | atomic_write_from_stdin "$root/etc/fstab" 0644
+    } | atomic_write_from_stdin "$root/etc/fstab" 0644 || return 1
 
     log "rendered /etc/fstab (flat: $( [ -n "$root_uuid" ] && echo "root UUID=$root_uuid" || echo root device path))"
 }
@@ -652,7 +652,7 @@ render_make_conf() {
             [ "$last_byte" = $'\n' ] || printf '\n'
         fi
         printf '%s' "$appended"
-    } | atomic_write_from_stdin "$dest" 0644
+    } | atomic_write_from_stdin "$dest" 0644 || return 1
 
     log "rendered /etc/portage/make.conf (form C: stage content preserved, keys appended once)"
 }
@@ -724,6 +724,16 @@ render_binhost() {
         || { fail "binhost: binhost_url must end with 'x86-64/' so the v2/v3 URLs can be derived (got '$url')"; return 1; }
     base=${url%x86-64/}
 
+    # Stage3 ships /etc/portage/binrepos.conf as a directory (drop-in
+    # convention, with the stage's own gentoo.conf). The renderer writes a
+    # single INI file — remove the directory so the atomic mv -T can replace
+    # it (the Rust's File::create would also fail on a directory; this is a
+    # migration handling of the stage3 reality).
+    if [ -d "$dest" ]; then
+        warn "removing existing directory at $dest (stage3 drop-in)"
+        rm -rf "$dest"
+    fi
+
     {
         binpkg_section "gentoo" 9959 "$url"
         if [ "$v2" -eq 1 ]; then
@@ -733,7 +743,7 @@ render_binhost() {
             printf '\n\n%s' "$(binpkg_section 'gentoo-x86-64-v3' 9999 "${base}x86-64-v3/")"
         fi
         printf '\n'
-    } | atomic_write_from_stdin "$dest" 0644
+    } | atomic_write_from_stdin "$dest" 0644 || return 1
 
     log "rendered /etc/portage/binrepos.conf (sync-uri=$url, v2=$v2 v3=$v3)"
 }
@@ -851,7 +861,7 @@ render_hostname() {
     local hostname
     hostname=$(getval_opt top HOSTNAME)
     [ -n "$hostname" ] || { fail "hostname: config is missing HOSTNAME"; return 1; }
-    printf '%s\n' "$hostname" | atomic_write_from_stdin "$root/etc/hostname" 0644
+    printf '%s\n' "$hostname" | atomic_write_from_stdin "$root/etc/hostname" 0644 || return 1
     log "rendered /etc/hostname ($hostname)"
 }
 
@@ -865,7 +875,7 @@ render_hosts() {
     {
         printf '127.0.0.1  %s localhost\n' "$hostname"
         printf '::1        %s localhost\n' "$hostname"
-    } | atomic_write_from_stdin "$root/etc/hosts" 0644
+    } | atomic_write_from_stdin "$root/etc/hosts" 0644 || return 1
     log "rendered /etc/hosts ($hostname)"
 }
 
@@ -879,7 +889,7 @@ render_timezone() {
     local tz zoneinfo
     tz=$(getval_opt top TIMEZONE)
     [ -n "$tz" ] || { fail "timezone: config is missing TIMEZONE"; return 1; }
-    printf '%s\n' "$tz" | atomic_write_from_stdin "$root/etc/timezone" 0644
+    printf '%s\n' "$tz" | atomic_write_from_stdin "$root/etc/timezone" 0644 || return 1
 
     zoneinfo="$root/usr/share/zoneinfo/$tz"
     if ! [ -e "$zoneinfo" ]; then
@@ -925,7 +935,7 @@ render_kernel() {
 
     dest="$root/etc/kernel/cmdline"
     ensure_parent "$dest"
-    printf '%s\n' "$cmdline" | atomic_write_from_stdin "$dest" 0644
+    printf '%s\n' "$cmdline" | atomic_write_from_stdin "$dest" 0644 || return 1
 
     # The symlink is a directory entry, not a file: replace it atomically by
     # creating a new link in the same directory and renaming it over the old
@@ -963,7 +973,7 @@ render_dracut() {
     fi
 
     dest="$root/etc/dracut.conf.d/conf.conf"
-    printf 'kernel_cmdline="root=%s"\n' "$root_dev" | atomic_write_from_stdin "$dest" 0644
+    printf 'kernel_cmdline="root=%s"\n' "$root_dev" | atomic_write_from_stdin "$dest" 0644 || return 1
 
     portable='# Written by gentoo-bootstrap (render-config).
 # This initramfs is generated inside the install chroot: dracut'"'"'s
@@ -974,7 +984,7 @@ hostonly="no"'
     if [ "$with_lvm" -eq 1 ]; then
         portable+="\nadd_dracutmodules+=\" lvm \""
     fi
-    printf '%b\n' "$portable" | atomic_write_from_stdin "$root/etc/dracut.conf.d/99-server-setup.conf" 0644
+    printf '%b\n' "$portable" | atomic_write_from_stdin "$root/etc/dracut.conf.d/99-server-setup.conf" 0644 || return 1
     log "rendered /etc/dracut.conf.d/{conf.conf,99-server-setup.conf} (portable, lvm=$with_lvm)"
 }
 
@@ -985,7 +995,7 @@ render_license() {
     local root=$1
     local dest="$root/etc/portage/package.license"
     ensure_parent "$dest"
-    printf '%s\n' 'sys-kernel/linux-firmware linux-fw-redistributable' | atomic_write_from_stdin "$dest" 0644
+    printf '%s\n' 'sys-kernel/linux-firmware linux-fw-redistributable' | atomic_write_from_stdin "$dest" 0644 || return 1
     log "rendered /etc/portage/package.license"
 }
 
@@ -1010,7 +1020,7 @@ render_lvm_unit() {
         printf 'ExecStart=/sbin/lvm vgchange -ay %s\n\n' "$vg"
         printf '[Install]\n'
         printf 'WantedBy=sysinit.target\n'
-    } | atomic_write_from_stdin "$dest" 0644
+    } | atomic_write_from_stdin "$dest" 0644 || return 1
     log "rendered $dest"
 }
 

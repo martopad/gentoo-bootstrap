@@ -736,16 +736,16 @@ exec_bounded() {
         printf 'go\n' >&4 2>/dev/null || true
         kill_wrapper "$wrapper_pid"
         wait "$wrapper_pid" 2>/dev/null || true
-        exec 3<&- 2>/dev/null || true
-        exec 4<&- 2>/dev/null || true
+        exec 3<&- || true
+        exec 4<&- || true
         die "exec wrapper did not report a process-group id (stderr: $(cat "$EXEC_STDERR" 2>/dev/null || true))"
     fi
     if ! [[ $line =~ ^[0-9]+$ ]] || ((10#$line == 0)); then
         printf 'go\n' >&4 2>/dev/null || true
         kill_wrapper "$wrapper_pid"
         wait "$wrapper_pid" 2>/dev/null || true
-        exec 3<&- 2>/dev/null || true
-        exec 4<&- 2>/dev/null || true
+        exec 3<&- || true
+        exec 4<&- || true
         die "exec wrapper did not report a valid process-group id ('$line'; stderr: $(cat "$EXEC_STDERR" 2>/dev/null || true))"
     fi
     wrapper_pid=$((10#$line))
@@ -753,7 +753,7 @@ exec_bounded() {
     # Persist immediately, before the command can finish or this caller die:
     # `end` must find every group started this phase.
     printf '%s\n' "$wrapper_pid" >> "$(pids_file "$root")"
-    log "tracked process group $wrapper_pid -> $(pids_file "$root")"
+    warn "tracked process group $wrapper_pid -> $(pids_file "$root")"
 
     # Go: the wrapper is released and execs `timeout chroot ...`; its stdout is
     # the log. Then close OUR copies of the go channel (fd 4), so the wrapper's
@@ -765,8 +765,8 @@ exec_bounded() {
     rc=$?
     set -e
 
-    exec 3<&- 2>/dev/null || true
-    exec 4<&- 2>/dev/null || true
+    exec 3<&- || true
+    exec 4<&- || true
 
     # The command's stdout IS the log (the tag travels over the FIFO, not the
     # log), so relay it whole.
