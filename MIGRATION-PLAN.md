@@ -53,7 +53,8 @@ Examples per form (from the Rust source):
   (`/var/db/pkg/sys-kernel/*`); VG existence (`lvm vgdisplay`); disk attach-vs-wipe.
 - **B:** `/etc/hostname`; `/etc/hosts`; **`/etc/fstab`** (from probed
   UUID/PARTUUID); binhost INI; NM keyfile; `grub.cfg`; `/etc/timezone` +
-  `/etc/localtime`; dracut conf; kernel cmdline; `lvm-activate-<vg>.service`.
+  `/etc/localtime`; dracut conf; kernel cmdline; `lvm-activate-<vg>.service`;
+  `package.license`.
 - **C:** make.conf keys (verify-or-append); `lvm.conf use_lvmpolld=1`;
   PAM `nullok` (check-before-edit).
 
@@ -143,17 +144,22 @@ Port from `chroot.rs` / `orchestrator.rs::run_phase`. Subcommands:
 - `begin <root>` — `cp --dereference /etc/resolv.conf <root>/etc/`; mount `dev`
   (rbind + `--make-rslave`), `proc`, `sys` (rbind + `--make-rslave`), `run`
   (bind + `--make-slave`); mount ESP at `<root>/efi` if not already mounted;
-  **health gate**: `ping -c1 -W2 google.com`, `ls -d <root>/var/db/repos/gentoo`
-  (auto-`emerge --sync` if missing), `eselect profile list`.
+  **health gate (5 checks, each aborts `run_phase` — `orchestrator.rs:664-746`)**:
+  `ping -c1 -W2 google.com`; `ls -d <root>/var/db/repos/gentoo` (auto-`emerge
+  --sync` if missing); `eselect profile list`; **disk space** (`df -Pk /` ≥
+  `min_root_free_gb`); **memory** (`free -m` ≥ 1 GB).
 - `exec <root> -- <cmd>` — `chroot <root> /bin/bash -c "<cmd>"` with
-  `PR_SET_PDEATHSIG`; **records the child's process-group id to a pidfile**
-  (`<root>/.chroot-phase.pgid`) so a later `end` can find it.
-- `end <root>` — **read the pidfile and `kill(-pgid)` the tracked process group**,
+  `PR_SET_PDEATHSIG`; **appends the child's process-group id to a pidfile**
+  (`<root>/.chroot-phase.pids`, one pgid per line) so a later `end` can find
+  *every* group started this phase.
+- `end <root>` — **read the pidfile and `kill(-pgid)` every tracked group** (the
+  Rust kills an *accumulated* pid list, `chroot.rs:192-211`, not just the latest),
   then LIFO unmount `/efi`, `run`, `sys`, `proc`, `dev`. The Rust guarantee is the
-  in-process `ACTIVE_PGID` + `signal_guard` (`signal_guard.rs:1-21`); because
-  `begin`/`exec`/`end` are *separate invocations*, the pgid must be **persisted**
+  in-process `ACTIVE_PGID` + `signal_guard` (`signal_guard.rs`); because
+  `begin`/`exec`/`end` are *separate invocations*, the pgids must be **persisted**
   to the pidfile — otherwise `end` cannot kill an `emerge` group started by an
-  earlier `exec`.
+  earlier `exec`. *(A single-pgid pidfile loses earlier `exec` groups in the same
+  phase — tracking all of them is a migration value-add.)*
 
 **Bounded timeouts:** every `exec` takes a timeout (port the Rust
 `global_timeout` / `package_timeouts` `config.rs` plumbing; the health-gate sync
@@ -172,11 +178,17 @@ files to exact bytes from config + live probes:
   prefix).
 - `/etc/hostname`, `/etc/hosts`, `/etc/timezone` + `/etc/localtime`.
 - kernel cmdline / dracut conf.
+- **`/etc/portage/package.license`** (exact content, `system_config.rs:78-85`).
+- **`/etc/systemd/system/lvm-activate-<vg>.service`** (the LVM boot-activation
+  oneshot unit, `system_config.rs:296-317`).
 
 The AI decides *when* to render; the script produces exact bytes. **All form-B file
-writes are atomic** — write to a `.tmp` then `rename` into place (the Rust NM keyfile
-does this, `system_config.rs:438`), so a crashed render never leaves a half-written
-`fstab`/keyfile.
+writes are atomic** — write to a `.tmp` then `rename` into place. *(The Rust only
+does this for make.conf + the NM keyfile, `make_conf.rs:175-193` /
+`system_config.rs:438,515`; the other form-B files are plain `fs::write`/
+`File::create`+`write_all`, so a crashed write **can** leave a half-written
+`fstab`. Making **all** form-B writes atomic is a migration value-add, not a Rust
+behavior.)*
 
 ### `clean-mounts.sh` — stale-mount cleanup (S0, and on every resume)
 Port from `lib.rs::force_unmount_previous_mounts`, **extended**: unmount
@@ -202,12 +214,12 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
 | S0 | `00-preflight` | root check; config parse + validate; `clean-mounts` if stale mounts (A) |
 | S1 | `10-disk` | `provision-disk.sh` (A: attach if VG/partitions exist, else gated provision) |
 | S2 | `20-stage3` | `stage3-fetch.sh` (A: marker); clock sync (timedatectl/chronyd/sntp/ntpdate, warn-only) |
-| S3 | `30-base` | portage sync (A: repo dir); profile set + verify (B/C); locale (B: `locale.gen` line-replace + `locale-gen` + `eselect` + `env-update`) |
-| S4 | `40-system` | hostname/hosts (B); fstab (B, via `render-config`); make.conf (C); binhost INI (B); `getuto` keyring (A); package.license (B); `@world` update + depclean; `cpuid2cpuflags` (B); timezone (B) |
-| S5 | `50-kernel` | installkernel use-flags (C); kernel cmdline (B, LVM) / dracut conf (B, flat); dracut portable pin (B); kernel-batch emerge (A: vdb dirs); initramfs LVM self-heal |
-| S6 | `60-access` | **`systemd-machine-id-setup` (already idempotent — no guard needed)**; `preset-all --preset-mode=enable-only`; lvm2 use-flags (C); access-batch emerge; `ldconfig`; enable sshd/chronyd + serial gettys (A: `systemctl is-enabled`; gettys **config-driven**, not unconditional); SSH key deploy (C: append-if-absent); PAM `nullok` (C: check-before-edit); `passwd -d root` |
-| S7 | `70-bootable` | installkernel use-flags re-write (C); ESP-is-vfat check (A); in-chroot EFI check (A); `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B) |
-| S8 | `80-final` | **gentoolkit maintenance FIRST (A)** → LVM boot-activation (B: 4 parts — oneshot unit + `lvm2-lvmpolld.socket` + `lvm2-monitor` + `use_lvmpolld` C) → NM keyfile (B, via `render-config`) + enable NM + `systemd-resolved` + re-point `resolv.conf` |
+| S3 | `30-base` | portage sync (B: unconditional re-sync — the repo-dir skip lives only in the `chroot-phase` health gate); profile set + verify (B); locale (B: `locale.gen` line-replace + `locale-gen` + `eselect` + `env-update`) |
+| S4 | `40-system` | hostname/hosts (B); fstab (B, via `render-config`); make.conf (C); binhost INI (B); `getuto` keyring (B: unconditional); package.license (B); `@world` update + depclean (converge); `cpuid2cpuflags` (C: dedup-append `package.use`); timezone (B) |
+| S5 | `50-kernel` | installkernel use-flags (C); kernel cmdline (B, LVM only); dracut portable pin (B: `99-server-setup.conf`); kernel-batch emerge (A: vdb dirs); initramfs LVM self-heal |
+| S6 | `60-access` | **`systemd-machine-id-setup` (already idempotent — no guard needed)**; `preset-all --preset-mode=enable-only`; lvm2 use-flags (C); access-batch emerge (converge); `ldconfig`; `probe_lvm_activation` (A: verify-only, WARN); enable sshd/chronyd + serial gettys (B: unconditional `systemctl enable`; gettys **config-driven** — a value-add over the Rust's hardcoded `ttyS0/ttyS1`); SSH key deploy (C: append-if-absent); PAM `nullok` (C: check-before-edit — a value-add; the Rust's `sed` drifts); `passwd -d root` |
+| S7 | `70-bootable` | installkernel use-flags re-write (C); **flat dracut `root=` conf (B, via `render-config` — the Rust writes it here, `orchestrator.rs:516`, not in S5)**; ESP-is-vfat check (A); in-chroot EFI check (A); `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B) |
+| S8 | `80-final` | **gentoolkit maintenance FIRST (B: unconditional converge — the *ordering* "FIRST" is the hard constraint, not a skip-gate)** → LVM boot-activation (B: 4 parts — oneshot unit + `lvm2-lvmpolld.socket` + `lvm2-monitor` + `use_lvmpolld` C) → NM keyfile (B, via `render-config`) + `systemctl disable systemd-networkd` + enable NM + `systemd-resolved` + re-point `resolv.conf` |
 
 > **S8 ordering is a hard constraint, not a style choice.** `configure_network_manager`
 > re-points in-chroot `/etc/resolv.conf` at the (not-yet-running) `systemd-resolved`
@@ -255,6 +267,17 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
    standalone scripts must not let an empty/mis-specified ROOT expand
    `"$root/$pseudo"` to the host's own `/dev`/`/proc`/`/sys`/`/run`
    (clean-mounts) or extract the stage3 tree into `/` (stage3-fetch).
+8. **All form-B writes atomic** — the Rust only atomically writes make.conf + the
+   NM keyfile; the rest are plain `fs::write`/`File::create`+`write_all` (a crashed
+   write can leave a half-written `fstab`). The migration makes **all** form-B
+   writes atomic (`.tmp`+`rename`).
+9. **`chroot-phase` tracks every exec pgid** — the Rust kills an accumulated pid
+   list (`chroot.rs:192-211`); a single-pgid pidfile would lose earlier `exec`
+   groups in the same phase. The migration persists **all** exec pgids to
+   `<root>/.chroot-phase.pids`.
+10. **Serial gettys config-driven** — the Rust hardcodes `getty@ttyS0`/`ttyS1`
+    (`orchestrator.rs:472-473`); the migration adds a `serial_gettys` config field
+    so the TTYs are operator-set (empty = no serial gettys).
 
 ---
 
