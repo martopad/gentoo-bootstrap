@@ -130,7 +130,34 @@ run; only the emerge is gated.
    `conf.conf` (`kernel_cmdline="root=<root device>"`,
    `kernel.rs:164-187`): inert on LVM (the cmdline file carries `root=`) and
    re-rendered convergently by S7 on flat.
-4. **Kernel-batch emerge (A: the vdb skip-gate).**
+4. **LVM use-flag (C: guarded dedup-append, LVM layout only).** The dracut
+   pin (step 3) forces `add_dracutmodules+=" lvm"`, which needs
+   `sys-fs/lvm2[lvm]` — but `lvm2` is merged as an installkernel dep
+   **without** the `lvm` flag (that flag is written in S6, after S5).
+   Without this line, the merge-time dracut build fails with
+   `Module 'lvm' cannot be installed` (the R1 regression the Tier-2 VM
+   validation caught). Write it before the kernel-batch emerge, using the
+   same trimmed-line dedup-append as step 1:
+
+   ```sh
+   # LVM layout only: ensure sys-fs/lvm2 has the lvm USE flag before the
+   # kernel-batch emerge (the dracut pin needs the lvm module in the
+   # initramfs; lvm2[lvm] provides it). S6 re-writes the same line
+   # idempotently (form C: dedup-append).
+   if [ -n "$VG" ]; then
+     pkg_use="$ROOT/etc/portage/package.use"
+     [ -f "$pkg_use" ] || : > "$pkg_use"
+     line='sys-fs/lvm2 lvm'
+     if ! awk -v l="$line" '
+           { s = $0; sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s) }
+           s == l { f = 1; exit }
+           END { exit !f }' "$pkg_use"; then
+       printf '%s\n' "$line" >> "$pkg_use"
+     fi
+   fi
+   ```
+
+5. **Kernel-batch emerge (A: the vdb skip-gate).**
    *Probe (A: fact):*
    ```sh
    for pkg in sys-kernel/linux-firmware sys-kernel/installkernel \
@@ -153,7 +180,7 @@ run; only the emerge is gated.
    (emerge is context-dependent — see section 6; the Rust's
    `PortageManager::install` runs a binary attempt, one retry, then a source
    build — `portage.rs:183-260`.)
-5. **Initramfs LVM self-heal (A: assertion + one-shot repair, LVM layout only;
+6. **Initramfs LVM self-heal (A: assertion + one-shot repair, LVM layout only;
    flat layout: skip — no LVM to activate).**
    *Probe:*
    ```sh
