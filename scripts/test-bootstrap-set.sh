@@ -37,7 +37,8 @@ done
 "$S" "$R" sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin >/dev/null || fail "first call"
 [ "$(atoms | tr '\n' ' ')" = "sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin " ] \
   && pass "set lists the atoms in order" || fail "set content: $(atoms | tr '\n' ' ')"
-head -n 1 "$SETF" | grep -q '^# @bootstrap' && pass "set file has the header" || fail "header"
+head -n 1 "$SETF" | grep -q '^# @bootstrap: TEMPORARY\. Drop this set' && grep -q '^#   emerge --deselect @bootstrap && rm /etc/portage/sets/bootstrap$' "$SETF" \
+  && pass "set file header says the set is temporary and how to drop it" || fail "header"
 [ "$(cat "$WS")" = "@bootstrap" ] && pass "world_sets records @bootstrap" || fail "world_sets: $(cat "$WS")"
 [ "$(stat -c %a "$SETF") $(stat -c %a "$WS") $(stat -c %a "$R/etc/portage/sets")" = "644 644 755" ] \
   && pass "modes 0644/0644, sets dir 0755" || fail "modes"

@@ -103,11 +103,18 @@ if [ -e "$setdir" ] && [ ! -d "$setdir" ]; then
 fi
 mkdir -p -m 0755 "$setdir" "$root/var/lib/portage"
 
-header="# @$SET: the packages gentoo-bootstrap installed (the base system).
-# Written by scripts/bootstrap-set.sh; the target's world file stays empty.
-# To hand the system over to your own sets: install them with
-# \`emerge --noreplace @<yours>\`, then \`emerge --deselect @$SET\` and read
-# \`emerge -pc\`: whatever it would remove is not covered by your sets.
+header="# @$SET: TEMPORARY. Drop this set once the machine is configured for its use.
+#
+# gentoo-bootstrap installed these packages (the base system) and recorded them
+# here instead of in the world file (written by scripts/bootstrap-set.sh). The
+# set only holds them until the machine's own configuration selects what it
+# needs: keeping it afterwards is not intended, and no tool needs the set.
+#
+# Drop it once your own sets are recorded (\`emerge --noreplace @<yours>\`):
+#   emerge --deselect @$SET && rm /etc/portage/sets/$SET
+# Not before: with nothing else selecting them, a depclean would remove the
+# kernel, GRUB and NetworkManager. After dropping it, read \`emerge -pc\` before
+# any depclean: what it lists is not covered by your sets.
 "
 
 append_lines "$setdir/$SET" 0644 "$header" "$@" || exit 1

@@ -265,8 +265,11 @@ named unit instead of 17 loose world entries.
 | S7 bootable | `sys-boot/grub` |
 | S8 final | `app-portage/gentoolkit` |
 
-Keep `@bootstrap` as long as the installed base is what you want. To hand the
-system over to your own sets:
+`@bootstrap` is **temporary**: it only holds the base system until the machine is
+configured for its use, and the first line of the set file says so. Whoever
+configures the machine next drops it, once their own sets select what the
+machine needs (not before: a depclean would then remove the kernel, GRUB and
+NetworkManager):
 
 ```sh
 emerge --ask --noreplace @<your-set> ...   # record your sets (merges only what is missing)
@@ -277,7 +280,7 @@ emerge -pc                                 # preview: what nothing selects any m
 Read the preview before running `emerge --depclean`: every package it lists
 is one your sets do not cover (a different kernel, no NetworkManager, …) —
 either intended, or a line missing from your sets. Delete
-`/etc/portage/sets/bootstrap` afterwards. Install a set with `--noreplace`:
+`/etc/portage/sets/bootstrap` too: an unselected set file is just clutter. Install a set with `--noreplace`:
 a plain `emerge @set` rebuilds every package in it.
 
 ## Status
