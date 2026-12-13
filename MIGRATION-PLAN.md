@@ -290,11 +290,13 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
     appends the batch's atoms to `/etc/portage/sets/bootstrap` and
     `@bootstrap` to `world_sets` (form C); the batch is then emerged
     `--oneshot`. The base system is one named unit the owner can later hand
-    over to their own sets (`emerge --deselect @bootstrap`). Recording comes
-    *before* the merge because `emerge @set` writes `world_sets` only after
-    the whole merge list completes: an interrupted batch would leave packages
-    a resumed S4 depclean removes. `--oneshot` without the set would be worse
-    — that same depclean would remove the finished batches.
+    over to their own sets (`emerge --deselect @bootstrap`). The script
+    writes `world_sets` itself, before the merge, rather than running
+    `emerge @bootstrap`: each stage keeps emerging exactly its own batch, as
+    the Rust does (`emerge @bootstrap` in S6 would also merge any missing S5
+    member), and a batch interrupted half-way is already selected when a
+    resumed S4 depclean runs. `--oneshot` without the set would be wrong —
+    that depclean would remove the finished batches.
 
 ---
 

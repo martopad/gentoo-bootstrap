@@ -12,11 +12,13 @@
 #   $ROOT/var/lib/portage/world_sets      carries the line `@bootstrap`
 #
 # The stages then emerge their batch with --oneshot (the atoms never reach
-# world); the set is what keeps them selected. Recording happens BEFORE the
-# emerge on purpose: a set given to `emerge @set` is only written to
-# world_sets after the whole merge list completes, so an interrupted batch
-# would leave merged-but-unselected packages that a resumed S4
-# `emerge --depclean` removes again.
+# world); the set is what keeps them selected. Why the script writes
+# world_sets itself instead of running `emerge @bootstrap`: each stage keeps
+# emerging exactly its own batch, as the Rust does (`emerge @bootstrap` in S6
+# would also merge any missing S5 member), and with --oneshot nothing else
+# records the set. Recording happens BEFORE the emerge, so a batch that is
+# interrupted half-way is already selected when a resumed S4
+# `emerge --depclean` runs.
 #
 # Form C (guarded mutation), both files: an atom / the `@bootstrap` line is
 # appended only when no trimmed line already equals it (the same trimmed-line
