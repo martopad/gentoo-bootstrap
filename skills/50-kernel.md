@@ -29,7 +29,7 @@ layout only).
 | installkernel use-flags | **C — guarded** | trimmed-line dedup against `$ROOT/etc/portage/package.use`: append each of the two lines only if no trimmed line already equals it (`make_conf.rs:306-316`, directory fold `make_conf.rs:281-304`). |
 | kernel cmdline | **B — convergent write** (LVM layout only) | none — always (re)rendered via `render-config.sh kernel`. **Do not** add a "skip if `/etc/kernel/cmdline` exists" probe: a stale cmdline points at the wrong `root=` / VG → no boot. |
 | dracut portable pin | **B — convergent write** | none — `99-server-setup.conf` is always (re)rendered, **before** the kernel-batch emerge (the merge-time dracut build must already be portable, `kernel.rs:204-207`). |
-| kernel-batch emerge | **A — skip-gate** | the vdb dirs: for each of the four packages, a `var/db/pkg/<cat>/<name>-<ver>/` directory under `$ROOT` (Portage's vdb is written only at merge completion, `orchestrator.rs:15-35`). All four present → **skip** the 15-20 min re-emerge; any missing → emerge. |
+| kernel-batch emerge | **A — skip-gate** | the vdb dirs: for each of the three packages, a `var/db/pkg/<cat>/<name>-<ver>/` directory under `$ROOT` (Portage's vdb is written only at merge completion, `orchestrator.rs:15-35`). All three present → **skip** the 15-20 min re-emerge; any missing → emerge. |
 | initramfs LVM self-heal | **A — fact (assertion, with a one-shot repair)** (LVM layout only) | `lsinitrd <img> \| grep -c usr/bin/lvm` per image (`kernel.rs:343-361`). Zero → one `dracut --force` rebuild; still zero → **hard fail**. Never a skip: an LVM target whose initramfs lacks `lvm` hangs on first boot (`kernel.rs:243-256`). |
 
 The two form-A sub-steps behave differently: the kernel batch is a **skip
@@ -161,7 +161,7 @@ run; only the emerge is gated.
    *Probe (A: fact):*
    ```sh
    for pkg in sys-kernel/linux-firmware sys-kernel/installkernel \
-              sys-kernel/gentoo-kernel-bin sys-kernel/gentoo-sources; do
+              sys-kernel/gentoo-kernel-bin; do
      cat=${pkg%%/*}; name=${pkg##*/}
      ls -d "$ROOT"/var/db/pkg/"$cat"/"$name"-*/ 2>/dev/null \
        || echo "missing: $pkg"
@@ -171,12 +171,18 @@ run; only the emerge is gated.
    written only at merge completion, so a present dir = installed; a
    crashed/partial merge leaves no record, so the batch re-runs — the safe
    direction.)
-   *Skip:* all four dirs present → skip the emerge (the case on every
+   *Skip:* all three dirs present → skip the emerge (the case on every
    cumulative re-run after S5, `orchestrator.rs:365-377`).
    *Emerge:* any missing →
    ```sh
-   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin sys-kernel/gentoo-sources'
+   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin'
    ```
+   **No `sys-kernel/gentoo-sources`** (a departure from the Rust's
+   four-package batch, `orchestrator.rs:337-342`, plan §7 item 11): the
+   distribution kernel ships its own prepared tree,
+   `/usr/src/linux-<ver>-gentoo-dist-bin`, which `/usr/src/linux` points at
+   and which out-of-tree module builds use. A separate `gentoo-sources` is
+   a second, unused kernel tree that only costs disk space and update time.
    (emerge is context-dependent — see section 6; the Rust's
    `PortageManager::install` runs a binary attempt, one retry, then a source
    build — `portage.rs:183-260`.)
@@ -220,8 +226,8 @@ is a command failure (stop boundary), not a verify.
   S7 `conf.conf` is the boot path.
 - **dracut pin:** `$ROOT/etc/dracut.conf.d/99-server-setup.conf` contains
   `hostonly="no"` (and `add_dracutmodules+=" lvm "` on LVM).
-- **kernel batch:** the four vdb dirs exist (the form-A fact the skip-gate
-  probes; `post_verify.rs` invariant 5).
+- **kernel batch:** the three vdb dirs exist (the form-A fact the skip-gate
+  probes; `post_verify.rs` invariant 5, minus `gentoo-sources`).
 - **initramfs (LVM only):** every `/boot/initramfs-*.img` returns a non-zero
   `lsinitrd … | grep -c usr/bin/lvm` count.
 

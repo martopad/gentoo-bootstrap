@@ -278,6 +278,11 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
 10. **Serial gettys config-driven** — the Rust hardcodes `getty@ttyS0`/`ttyS1`
     (`orchestrator.rs:472-473`); the migration adds a `serial_gettys` config field
     so the TTYs are operator-set (empty = no serial gettys).
+11. **No `gentoo-sources` in the kernel batch** — the Rust emerges it next to
+    `gentoo-kernel-bin` (`orchestrator.rs:337-342`, checked by `post_verify.rs`
+    invariant 5). The distribution kernel ships its own prepared tree
+    (`/usr/src/linux-<ver>-gentoo-dist-bin`, the `/usr/src/linux` target), so
+    the batch, its vdb skip-gate and the verify are three packages.
 
 ---
 
