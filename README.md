@@ -132,7 +132,8 @@ gentoo-bootstrap/
 │   ├── chroot-phase.sh          # per-phase chroot setup / health gate / teardown
 │   ├── render-config.sh         # fstab/make.conf/binhost/NM from config + probes
 │   ├── clean-mounts.sh          # detach stale mounts incl. pseudo submounts
-│   └── stage3-fetch.sh          # download + sha256 verify + extract (marker-gated)
+│   ├── stage3-fetch.sh          # download + sha256 verify + extract (marker-gated)
+│   └── bootstrap-set.sh         # record a batch's packages in the @bootstrap set
 ├── config/
 │   └── example.noml             # config-as-data the skills read
 └── vm-harness/                  # rootless QEMU/KVM test bed (see vm-harness/README.md)
@@ -248,6 +249,36 @@ cd vm-harness
 See [`vm-harness/README.md`](vm-harness/README.md) for the full instructions:
 prerequisites, every command, per-stage snapshots, resume testing, and what
 the VM can't cover.
+
+## After the install: the `@bootstrap` set
+
+Every package the installer emerges (S5-S8) is listed in one Portage user
+set, `/etc/portage/sets/bootstrap`, and recorded in
+`/var/lib/portage/world_sets` as `@bootstrap`. The batches are emerged
+`--oneshot`, so `/var/lib/portage/world` stays empty: the base system is one
+named unit instead of 17 loose world entries.
+
+| Stage | Packages in `@bootstrap` |
+|---|---|
+| S5 kernel | `sys-kernel/linux-firmware`, `sys-kernel/installkernel`, `sys-kernel/gentoo-kernel-bin` |
+| S6 access | `app-shells/bash-completion`, `net-misc/chrony`, `net-misc/networkmanager`, `sys-fs/xfsprogs`, `sys-fs/dosfstools`, `sys-fs/lvm2`, `sys-block/io-scheduler-udev-rules`, `sys-apps/arch-chroot`, `app-editors/vim`, `app-editors/nano`, `app-editors/neovim`, `net-misc/openssh` |
+| S7 bootable | `sys-boot/grub` |
+| S8 final | `app-portage/gentoolkit` |
+
+Keep `@bootstrap` as long as the installed base is what you want. To hand the
+system over to your own sets:
+
+```sh
+emerge --ask --noreplace @<your-set> ...   # record your sets (merges only what is missing)
+emerge --deselect @bootstrap               # drops the set from world_sets, nothing else
+emerge -pc                                 # preview: what nothing selects any more
+```
+
+Read the preview before running `emerge --depclean`: every package it lists
+is one your sets do not cover (a different kernel, no NetworkManager, …) —
+either intended, or a line missing from your sets. Delete
+`/etc/portage/sets/bootstrap` afterwards. Install a set with `--noreplace`:
+a plain `emerge @set` rebuilds every package in it.
 
 ## Status
 
