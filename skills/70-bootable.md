@@ -34,6 +34,8 @@ partition; `nvme`/`loop`/`mmcblk` devices use the `p<N>` suffix,
 | flat dracut `root=` conf | **B — convergent write** (flat layout only) | none — always (re)rendered. **Do not** add a "skip if `conf.conf` exists" probe: the Rust re-writes it every run (`orchestrator.rs:516`, `kernel.rs:164-187`) and a stale `root=` points at the wrong device → no boot. |
 | ESP-is-vfat | **A — fact** | `lsblk -f "$EFI_DEV" -n -o FSTYPE` (host-side) → must print `vfat` (`bootloader.rs:27-38`). |
 | in-chroot EFI check | **A — fact** | `test -d /sys/firmware/efi/efivars` inside the chroot (`bootloader.rs:41-48`). |
+| `@bootstrap` registration | **C — guarded** | `scripts/bootstrap-set.sh`: an atom is appended to `$ROOT/etc/portage/sets/bootstrap`, and `@bootstrap` to `$ROOT/var/lib/portage/world_sets`, only when no trimmed line already equals it (plan §7 item 12). Runs **before** the emerge, every run. |
+| GRUB package emerge | converge (not A/B/C) | none — `emerge --oneshot` re-merges convergently; the set keeps it selected. |
 | `grub-install` + `EFI/BOOT/bootx64.efi` fallback | **B — convergent write** | none — `grub-install` is idempotent (rewrites the image + NVRAM entry) and the fallback copy always re-copies `grubx64.efi` (`bootloader.rs:96-118`). |
 | `grub-mkconfig` | **B — convergent write** | none — regenerate the boot menu every run (`bootloader.rs:121-124`). |
 
@@ -156,8 +158,11 @@ write (`$ROOT/etc/portage/package.use`, `kernel.rs:73-87`).
    `configure_grub` — a `grub-install` against a tree with no GRUB package
    fails — so it is included as a convergent pre-step, once, adjacent to
    `grub-install` (`orchestrator.rs:536`, `bootloader.rs:77-83`):
+   Registered in `@bootstrap` first (C, plan §7 item 12), then emerged
+   `--oneshot`:
    ```sh
-   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose sys-boot/grub'
+   scripts/bootstrap-set.sh "$ROOT" sys-boot/grub
+   chroot-phase.sh exec "$ROOT" -- 'emerge --oneshot --getbinpkg --verbose sys-boot/grub'
    ```
    (emerge is context-dependent — see section 6; the Rust's
    `PortageManager::install` runs a binary attempt, one retry, then a source
@@ -203,6 +208,8 @@ not need the chroot).
   the config-derived device (`render_dracut` / `kernel.rs:164-187`).
   *LVM layout:* the file may be absent/unchanged — the kernel cmdline
   (`$ROOT/etc/kernel/cmdline`, `orchestrator.rs:354-355`) is the boot path.
+- **`@bootstrap`:** the set file lists `sys-boot/grub`; the world file does
+  not.
 - **ESP still mounted:** `findmnt "$ROOT/efi"` shows the ESP.
 
 A failed verify = **inspect, do not abort** (plan §3/§8).
@@ -218,7 +225,7 @@ unmounts the ESP **only if `begin` mounted it** (the
 can read it.
 
 **On-failure** (plan §8):
-- A failed *command* (`emerge sys-boot/grub`, `grub-install`, the fallback
+- A failed *command* (`bootstrap-set.sh`, `emerge sys-boot/grub`, `grub-install`, the fallback
   `cp`, `grub-mkconfig`, a `begin` ESP mount / health gate) → **stop, report,
   escalate**. Note: a re-run of `grub-install` **rewrites the UEFI NVRAM boot
   entry** — a host-firmware side effect, not data-destructive but not a

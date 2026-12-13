@@ -32,6 +32,7 @@ read from `FILE` in step 7; absent/empty → no serial gettys.
 | `systemd-machine-id-setup` | **B — unconditional** | none. The tool is **already idempotent** (it only writes `/etc/machine-id` when it is empty) — **do not** add a form-A "skip if `/etc/machine-id` exists" probe (plan §7 item 1: the earlier guard idea is dropped). |
 | `preset-all --preset-mode=enable-only` | **B — unconditional** | none — presets re-apply (enable-only: the target is a fresh install, so the preset set only ever adds, `system_config.rs:240-244`). |
 | lvm2 use-flags | **C — guarded** | trimmed-line dedup against `$ROOT/etc/portage/package.use` (`sys-fs/lvm2 lvm`; `make_conf.rs:306-316`), written **before** the batch emerges `sys-fs/lvm2` (`portage.rs:274-279`). |
+| `@bootstrap` registration | **C — guarded** | `scripts/bootstrap-set.sh`: an atom is appended to `$ROOT/etc/portage/sets/bootstrap`, and `@bootstrap` to `$ROOT/var/lib/portage/world_sets`, only when no trimmed line already equals it (plan §7 item 12). Runs **before** the emerge, every run. |
 | access-batch emerge | converge (not A/B/C) | none — `emerge` is convergent; a re-run merges only what is missing. |
 | `ldconfig` | **B — unconditional** | none — the cache rebuild is always safe, and necessary here: the cache can be stale relative to the just-merged binaries (observed at S6, `orchestrator.rs:448-462`). |
 | `probe_lvm_activation` | **A — fact (verify-only assertion, WARN)** (LVM layout only) | `lvm vgchange -ay $VG && lvm vgdisplay $VG` inside the chroot (`orchestrator.rs:47-60`). A failure is a **warning**, never an abort — it predicts the first-boot LVM stall that S8's boot-activation hardens against. **Not a skip gate.** |
@@ -58,7 +59,7 @@ Ports the Rust run-phase preamble (`orchestrator.rs:600-746`): copies
 ## 4. Action
 
 Ordering is the Rust's (`orchestrator.rs:430-481`): systemd init → lvm2
-flags → batch → `ldconfig` → LVM probe → service enables → SSH key →
+flags → `@bootstrap` registration → batch → `ldconfig` → LVM probe → service enables → SSH key →
 passwordless TTY.
 
 All in-chroot commands go through `chroot-phase.sh exec "$ROOT" -- '<cmd>'`;
@@ -108,9 +109,12 @@ the `package.use` write is host-side.
    fi
    mv "$tmp" "$pkg_use"
    ```
-4. **Access-batch emerge (converge).**
+4. **Access-batch emerge (converge).** Register the batch in `@bootstrap`
+   first (C, plan §7 item 12), then emerge it `--oneshot` — the set, not the
+   world file, keeps the packages selected:
    ```sh
-   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose app-shells/bash-completion net-misc/chrony net-misc/networkmanager sys-fs/xfsprogs sys-fs/dosfstools sys-fs/lvm2 sys-block/io-scheduler-udev-rules sys-apps/arch-chroot app-editors/vim app-editors/nano app-editors/neovim net-misc/openssh'
+   scripts/bootstrap-set.sh "$ROOT" app-shells/bash-completion net-misc/chrony net-misc/networkmanager sys-fs/xfsprogs sys-fs/dosfstools sys-fs/lvm2 sys-block/io-scheduler-udev-rules sys-apps/arch-chroot app-editors/vim app-editors/nano app-editors/neovim net-misc/openssh
+   chroot-phase.sh exec "$ROOT" -- 'emerge --oneshot --getbinpkg --verbose app-shells/bash-completion net-misc/chrony net-misc/networkmanager sys-fs/xfsprogs sys-fs/dosfstools sys-fs/lvm2 sys-block/io-scheduler-udev-rules sys-apps/arch-chroot app-editors/vim app-editors/nano app-editors/neovim net-misc/openssh'
    ```
    The 12-package list is the Rust's verbatim
    (`orchestrator.rs:406-426`). This batch is where the target first does
@@ -223,6 +227,8 @@ stop-and-escalate boundary.
   (section 4 order) — the presets are the enable-set baseline.
 - **lvm2 flag:** `sys-fs/lvm2 lvm` present (trimmed) in
   `$ROOT/etc/portage/package.use`.
+- **`@bootstrap`:** the set file lists the 12 access atoms after S5's
+  three; the world file names none of them.
 - **access batch:** the 12 packages' vdb dirs exist under
   `$ROOT/var/db/pkg/` (spot-check `sys-fs/lvm2`, `net-misc/openssh`,
   `net-misc/networkmanager`).
@@ -252,7 +258,7 @@ unmounts `/efi`, `run`, `sys`, `proc`, `dev` (`chroot.rs:192-211`,
 interrupt (SIGINT/SIGTERM, plan §8).
 
 **On-failure** (plan §8):
-- A failed *command* — the access-batch emerge, `ldconfig`, a `systemctl
+- A failed *command* — `bootstrap-set.sh`, the access-batch emerge, `ldconfig`, a `systemctl
   enable`, `passwd -d root`, a `begin` health gate → **stop, report,
   escalate**.
 - A failed *form-A probe* (`probe_lvm_activation`) → **WARN + record only** —

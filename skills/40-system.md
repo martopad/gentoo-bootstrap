@@ -147,6 +147,11 @@ mounted, so the host path `$ROOT/…` is the chroot's `/…`).
    chroot-phase.sh exec "$ROOT" -- 'emerge --depclean'
    ```
    (`portage.rs:148-175`.) Updates from the binhost where available.
+   On a **resumed** run, `world_sets` already holds `@bootstrap` (S5-S8
+   record it before each batch, plan §7 item 12): the update converges its
+   members too, and the depclean keeps them. The batches are emerged
+   `--oneshot`, so the set is the only thing holding them — never remove
+   `@bootstrap` from `world_sets` to "clean up" a resume.
 9. **`cpuid2cpuflags` (C: dedup-append `package.use`).**
    ```sh
    chroot-phase.sh exec "$ROOT" -- 'emerge -1 app-portage/cpuid2cpuflags'

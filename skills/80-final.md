@@ -42,6 +42,7 @@ Variables (from the config `FILE`): `$ROOT` = `ARGPY`, `$VG` =
 | Sub-step | Form | Probe |
 |---|---|---|
 | Portage maintenance (`gentoolkit` + `eclean-dist` + `eclean-pkg`) | **B — unconditional converge** | none — the `emerge` converges; `eclean` re-runs safely. **The ordering "FIRST" is a hard constraint, not a skip-gate** (the callout above). |
+| `@bootstrap` registration | **C — guarded** | `scripts/bootstrap-set.sh`: an atom is appended to `$ROOT/etc/portage/sets/bootstrap`, and `@bootstrap` to `$ROOT/var/lib/portage/world_sets`, only when no trimmed line already equals it (plan §7 item 12). Runs **before** the emerge, every run. |
 | LVM boot-activation unit file | **B — convergent write** (LVM only) | none — the oneshot unit is always (re)rendered via `render-config.sh lvm-unit` (written but **not** enabled; enabling is the chroot step, `system_config.rs:296-317`). |
 | LVM unit + lvmpolld + monitor enables | **B — unconditional** (LVM only) | none — `systemctl enable` is idempotent. |
 | `use_lvmpolld = 1` in `lvm.conf` | **C — guarded append** | append the global block only when no *uncommented* `use_lvmpolld` line exists (`system_config.rs:339-377`). |
@@ -72,7 +73,8 @@ hard constraint** (the callout at the top).
 
 1. **Portage maintenance (B: unconditional converge — FIRST).**
    ```sh
-   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose app-portage/gentoolkit'
+   scripts/bootstrap-set.sh "$ROOT" app-portage/gentoolkit
+   chroot-phase.sh exec "$ROOT" -- 'emerge --oneshot --getbinpkg --verbose app-portage/gentoolkit'
    chroot-phase.sh exec "$ROOT" -- 'eclean-dist'
    chroot-phase.sh exec "$ROOT" -- 'eclean-pkg'
    ```
@@ -157,6 +159,11 @@ already broken).
 - **gentoolkit:** a `var/db/pkg/app-portage/gentoolkit-*/` dir exists under
   `$ROOT`; `eclean-dist` / `eclean-pkg` exited 0 (ordering: both ran **after**
   the gentoolkit `emerge`).
+- **`@bootstrap` complete:** `$ROOT/etc/portage/sets/bootstrap` lists the
+  17 atoms of S5-S8 (3 kernel, 12 access, `sys-boot/grub`,
+  `app-portage/gentoolkit`); `world_sets` has `@bootstrap`; no line of
+  `$ROOT/var/lib/portage/world` names one of them. This is the system the
+  owner hands over to their own sets (README, *After the install*).
 - **LVM layout:** `$ROOT/etc/systemd/system/lvm-activate-$VG.service` exists
   with `TimeoutStartSec=90` and the `vgchange -ay $VG` `ExecStart`;
   `systemctl is-enabled` (offline, host-side read of the symlinks under
@@ -187,7 +194,7 @@ it is the last in-chroot action of the install, after which the flow goes to
 post-install host-side verification + reboot.
 
 **On-failure** (plan §8):
-- A failed *command* — the gentoolkit `emerge` or an `eclean`, a `systemctl`
+- A failed *command* — `bootstrap-set.sh`, the gentoolkit `emerge` or an `eclean`, a `systemctl`
   enable/disable, a `render-config.sh` render, a `begin` health gate →
   **stop, report, escalate**.
 - **The DNS trap (the ordering constraint's failure mode):** if a later

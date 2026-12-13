@@ -216,10 +216,10 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
 | S2 | `20-stage3` | `stage3-fetch.sh` (A: marker); clock sync (timedatectl/chronyd/sntp/ntpdate, warn-only) |
 | S3 | `30-base` | portage sync (B: unconditional re-sync — the repo-dir skip lives only in the `chroot-phase` health gate); profile set + verify (B); locale (B: `locale.gen` line-replace + `locale-gen` + `eselect` + `env-update`) |
 | S4 | `40-system` | hostname/hosts (B); fstab (B, via `render-config`); make.conf (C); binhost INI (B); `getuto` keyring (B: unconditional); package.license (B); `@world` update + depclean (converge); `cpuid2cpuflags` (C: dedup-append `package.use`); timezone (B) |
-| S5 | `50-kernel` | installkernel use-flags (C); kernel cmdline (B, LVM only); dracut portable pin (B: `99-server-setup.conf`); kernel-batch emerge (A: vdb dirs); initramfs LVM self-heal |
-| S6 | `60-access` | **`systemd-machine-id-setup` (already idempotent — no guard needed)**; `preset-all --preset-mode=enable-only`; lvm2 use-flags (C); access-batch emerge (converge); `ldconfig`; `probe_lvm_activation` (A: verify-only, WARN); enable sshd/chronyd + serial gettys (B: unconditional `systemctl enable`; gettys **config-driven** — a value-add over the Rust's hardcoded `ttyS0/ttyS1`); SSH key deploy (C: append-if-absent); PAM `nullok` (C: check-before-edit — a value-add; the Rust's `sed` drifts); `passwd -d root` |
-| S7 | `70-bootable` | installkernel use-flags re-write (C); **flat dracut `root=` conf (B, via `render-config` — the Rust writes it here, `orchestrator.rs:516`, not in S5)**; ESP-is-vfat check (A); in-chroot EFI check (A); `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B) |
-| S8 | `80-final` | **gentoolkit maintenance FIRST (B: unconditional converge — the *ordering* "FIRST" is the hard constraint, not a skip-gate)** → LVM boot-activation (B: 4 parts — oneshot unit + `lvm2-lvmpolld.socket` + `lvm2-monitor` + `use_lvmpolld` C) → NM keyfile (B, via `render-config`) + `systemctl disable systemd-networkd` + enable NM + `systemd-resolved` + re-point `resolv.conf` |
+| S5 | `50-kernel` | installkernel use-flags (C); kernel cmdline (B, LVM only); dracut portable pin (B: `99-server-setup.conf`); `@bootstrap` registration (C) + kernel-batch emerge `--oneshot` (A: vdb dirs); initramfs LVM self-heal |
+| S6 | `60-access` | **`systemd-machine-id-setup` (already idempotent — no guard needed)**; `preset-all --preset-mode=enable-only`; lvm2 use-flags (C); `@bootstrap` registration (C) + access-batch emerge `--oneshot` (converge); `ldconfig`; `probe_lvm_activation` (A: verify-only, WARN); enable sshd/chronyd + serial gettys (B: unconditional `systemctl enable`; gettys **config-driven** — a value-add over the Rust's hardcoded `ttyS0/ttyS1`); SSH key deploy (C: append-if-absent); PAM `nullok` (C: check-before-edit — a value-add; the Rust's `sed` drifts); `passwd -d root` |
+| S7 | `70-bootable` | installkernel use-flags re-write (C); **flat dracut `root=` conf (B, via `render-config` — the Rust writes it here, `orchestrator.rs:516`, not in S5)**; ESP-is-vfat check (A); in-chroot EFI check (A); `@bootstrap` registration (C) + GRUB emerge `--oneshot`; `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B) |
+| S8 | `80-final` | **gentoolkit maintenance FIRST (`@bootstrap` registration C, then B: unconditional converge — the *ordering* "FIRST" is the hard constraint, not a skip-gate)** → LVM boot-activation (B: 4 parts — oneshot unit + `lvm2-lvmpolld.socket` + `lvm2-monitor` + `use_lvmpolld` C) → NM keyfile (B, via `render-config`) + `systemctl disable systemd-networkd` + enable NM + `systemd-resolved` + re-point `resolv.conf` |
 
 > **S8 ordering is a hard constraint, not a style choice.** `configure_network_manager`
 > re-points in-chroot `/etc/resolv.conf` at the (not-yet-running) `systemd-resolved`
@@ -283,6 +283,18 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
     invariant 5). The distribution kernel ships its own prepared tree
     (`/usr/src/linux-<ver>-gentoo-dist-bin`, the `/usr/src/linux` target), so
     the batch, its vdb skip-gate and the verify are three packages.
+12. **The installed packages form a `@bootstrap` set; the world file stays
+    empty** — the Rust emerges bare atoms (`portage.rs:183-260`), which
+    Portage records one by one in `/var/lib/portage/world`. Before each batch
+    (S5 kernel, S6 access, S7 grub, S8 gentoolkit), `bootstrap-set.sh`
+    appends the batch's atoms to `/etc/portage/sets/bootstrap` and
+    `@bootstrap` to `world_sets` (form C); the batch is then emerged
+    `--oneshot`. The base system is one named unit the owner can later hand
+    over to their own sets (`emerge --deselect @bootstrap`). Recording comes
+    *before* the merge because `emerge @set` writes `world_sets` only after
+    the whole merge list completes: an interrupted batch would leave packages
+    a resumed S4 depclean removes. `--oneshot` without the set would be worse
+    — that same depclean would remove the finished batches.
 
 ---
 

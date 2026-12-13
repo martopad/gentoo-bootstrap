@@ -29,6 +29,7 @@ layout only).
 | installkernel use-flags | **C — guarded** | trimmed-line dedup against `$ROOT/etc/portage/package.use`: append each of the two lines only if no trimmed line already equals it (`make_conf.rs:306-316`, directory fold `make_conf.rs:281-304`). |
 | kernel cmdline | **B — convergent write** (LVM layout only) | none — always (re)rendered via `render-config.sh kernel`. **Do not** add a "skip if `/etc/kernel/cmdline` exists" probe: a stale cmdline points at the wrong `root=` / VG → no boot. |
 | dracut portable pin | **B — convergent write** | none — `99-server-setup.conf` is always (re)rendered, **before** the kernel-batch emerge (the merge-time dracut build must already be portable, `kernel.rs:204-207`). |
+| `@bootstrap` registration | **C — guarded** | `scripts/bootstrap-set.sh`: an atom is appended to `$ROOT/etc/portage/sets/bootstrap`, and `@bootstrap` to `$ROOT/var/lib/portage/world_sets`, only when no trimmed line already equals it (plan §7 item 12). Runs **before** the emerge, every run. |
 | kernel-batch emerge | **A — skip-gate** | the vdb dirs: for each of the three packages, a `var/db/pkg/<cat>/<name>-<ver>/` directory under `$ROOT` (Portage's vdb is written only at merge completion, `orchestrator.rs:15-35`). All three present → **skip** the 15-20 min re-emerge; any missing → emerge. |
 | initramfs LVM self-heal | **A — fact (assertion, with a one-shot repair)** (LVM layout only) | `lsinitrd <img> \| grep -c usr/bin/lvm` per image (`kernel.rs:343-361`). Zero → one `dracut --force` rebuild; still zero → **hard fail**. Never a skip: an LVM target whose initramfs lacks `lvm` hangs on first boot (`kernel.rs:243-256`). |
 
@@ -51,8 +52,8 @@ Ports the Rust run-phase preamble (`orchestrator.rs:600-746`): copies
 ## 4. Action
 
 Ordering is the Rust's (`orchestrator.rs:345-391`): use-flags → cmdline (LVM)
-→ dracut pin → batch (skip-gated) → self-heal (LVM). The file writes always
-run; only the emerge is gated.
+→ dracut pin → `@bootstrap` registration → batch (skip-gated) → self-heal
+(LVM). The file writes always run; only the emerge is gated.
 
 1. **installkernel use-flags (C: guarded dedup-append).** Every phase that
    writes the installkernel flags writes **both** lines, so the file never
@@ -158,6 +159,12 @@ run; only the emerge is gated.
    ```
 
 5. **Kernel-batch emerge (A: the vdb skip-gate).**
+   *Register (C, always — also when the emerge is skipped):*
+   ```sh
+   scripts/bootstrap-set.sh "$ROOT" sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin
+   ```
+   The batch is emerged `--oneshot`: the `@bootstrap` set (plan §7 item 12),
+   not the world file, keeps these packages selected.
    *Probe (A: fact):*
    ```sh
    for pkg in sys-kernel/linux-firmware sys-kernel/installkernel \
@@ -175,7 +182,7 @@ run; only the emerge is gated.
    cumulative re-run after S5, `orchestrator.rs:365-377`).
    *Emerge:* any missing →
    ```sh
-   chroot-phase.sh exec "$ROOT" -- 'emerge --getbinpkg --verbose sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin'
+   chroot-phase.sh exec "$ROOT" -- 'emerge --oneshot --getbinpkg --verbose sys-kernel/linux-firmware sys-kernel/installkernel sys-kernel/gentoo-kernel-bin'
    ```
    **No `sys-kernel/gentoo-sources`** (a departure from the Rust's
    four-package batch, `orchestrator.rs:337-342`, plan §7 item 11): the
@@ -226,6 +233,9 @@ is a command failure (stop boundary), not a verify.
   S7 `conf.conf` is the boot path.
 - **dracut pin:** `$ROOT/etc/dracut.conf.d/99-server-setup.conf` contains
   `hostonly="no"` (and `add_dracutmodules+=" lvm "` on LVM).
+- **`@bootstrap`:** `$ROOT/etc/portage/sets/bootstrap` lists the three
+  kernel atoms and `$ROOT/var/lib/portage/world_sets` has `@bootstrap`; the
+  world file (`$ROOT/var/lib/portage/world`) names none of them.
 - **kernel batch:** the three vdb dirs exist (the form-A fact the skip-gate
   probes; `post_verify.rs` invariant 5, minus `gentoo-sources`).
 - **initramfs (LVM only):** every `/boot/initramfs-*.img` returns a non-zero
@@ -242,8 +252,8 @@ unmounts `/efi`, `run`, `sys`, `proc`, `dev` (`chroot.rs:192-211`,
 interrupt (SIGINT/SIGTERM, plan §8).
 
 **On-failure** (plan §8):
-- A failed *command* — the emerge, `dracut --force`, a `render-config.sh`
-  render, a `begin` health gate → **stop, report, escalate**.
+- A failed *command* — `bootstrap-set.sh`, the emerge, `dracut --force`, a
+  `render-config.sh` render, a `begin` health gate → **stop, report, escalate**.
 - A failed *form-A assertion* (no initramfs on an LVM target; the lvm module
   missing after the one rebuild) → **stop**: the disk would hang at first boot
   waiting for `/dev/mapper/…`. Do not proceed to S6 with an unbootable
