@@ -125,7 +125,7 @@ gentoo-bootstrap/
 │   ├── 40-system.md             # S4: hostname/hosts/fstab/make.conf/binhost…
 │   ├── 50-kernel.md             # S5: kernel + initramfs (LVM self-heal)
 │   ├── 60-access.md             # S6: SSH, gettys, PAM, machine-id
-│   ├── 70-bootable.md           # S7: grub-install + grub-mkconfig
+│   ├── 70-bootable.md           # S7: grub-install + grub-mkconfig + refresh hook
 │   └── 80-final.md              # S8: gentoolkit, LVM boot-activation, NM
 ├── scripts/                     # deterministic helpers (the safety floor)
 │   ├── provision-disk.sh        # provision (destructive, gated) + attach (mount-only)
@@ -282,6 +282,25 @@ is one your sets do not cover (a different kernel, no NetworkManager, …) —
 either intended, or a line missing from your sets. Delete
 `/etc/portage/sets/bootstrap` too: an unselected set file is just clutter. Install a set with `--noreplace`:
 a plain `emerge @set` rebuilds every package in it.
+
+## After the install: GRUB updates
+
+A `sys-boot/grub` update only replaces the package's own files. What the
+machine boots from, the two EFI images on the ESP and the modules in
+`/boot/grub`, is put there by `grub-install`. So S7 leaves a hook in
+`/etc/portage/bashrc` that runs `grub-install` for both images after every
+`sys-boot/grub` install. The ESP must be mounted at `/efi`, which it is by
+default; otherwise the emerge ends with a warning. The firmware's boot entries
+and `grub.cfg` are not touched.
+
+The hook is meant to stay. If you use `/etc/portage/bashrc` for something else,
+keep its `post_pkg_postinst` function. Without it, run `grub-install` by hand
+after every GRUB update:
+
+```sh
+grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=GRUB --no-nvram
+grub-install --target=x86_64-efi --efi-directory=/efi --removable --no-nvram
+```
 
 ## Status
 
