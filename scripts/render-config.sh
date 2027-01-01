@@ -37,6 +37,16 @@
 #               (:178-194) including the ln half.
 #   kernel      /etc/kernel/cmdline + /etc/cmdline.d/00-installkernel.conf
 #               symlink. Port of kernel.rs::configure_kernel_cmdline (:99-157).
+#               Consumed by installkernel's 90-loaderentry (systemd-boot) and
+#               UKI, NOT by GRUB.
+#   grub-cmdline  /etc/default/grub active lines:
+#               GRUB_CMDLINE_LINUX_DEFAULT="quiet splash" (both layouts) and
+#               GRUB_CMDLINE_LINUX="rd.lvm.vg=<vg>" (LVM) / "" (flat).
+#               GRUB 10_linux builds root= itself (/dev/mapper/<vg>-<root_lv>
+#               for an LVM root), so no root= is written here. Run in S7
+#               AFTER sys-boot/grub is emerged: the package installs
+#               /etc/default/grub under CONFIG_PROTECT, so pre-creating it in
+#               S5 would only produce a ._cfg0000_ protected copy.
 #   dracut      /etc/dracut.conf.d/conf.conf (flat root=; kernel.rs:164-187) and
 #               /etc/dracut.conf.d/99-server-setup.conf (portable pin;
 #               kernel.rs:211-241). BOTH files are always written; the `lvm`
@@ -58,7 +68,7 @@
 #
 # Usage:
 #   render-config.sh [--config FILE] root fstab|make.conf|binhost|nm|hostname|
-#                   hosts|timezone|kernel|dracut|license|lvm-unit|all
+#                   hosts|timezone|kernel|grub-cmdline|dracut|license|lvm-unit|all
 #
 #   --config FILE  NOML config (config/example.noml format). Default: the
 #                  config file passed by an env var, `CONFIG_FILE`, or the
@@ -112,7 +122,7 @@ usage() {
 Usage:
   render-config.sh [--config FILE] [--device DEV] [--iface NAME] <root> \
                     <fstab|make.conf|binhost|nm|hostname|hosts|timezone|kernel| \
-                     dracut|license|lvm-unit|all>
+                     grub-cmdline|dracut|license|lvm-unit|all>
 
   fstab       /etc/fstab from blkid UUID/PARTUUID + LVM/flat layout (LVM gate:
               lvs + device-node check before any write).
@@ -124,12 +134,16 @@ Usage:
   hostname    /etc/hostname (line-oriented, trailing newline).
   hosts       /etc/hosts (handbook form from the configured hostname).
   timezone    /etc/timezone + /etc/localtime symlink (chroot-internal target).
-  kernel      /etc/kernel/cmdline + /etc/cmdline.d (installkernel symlink).
+  kernel      /etc/kernel/cmdline + /etc/cmdline.d (installkernel symlink;
+              for systemd-boot loader entries / UKI — GRUB does not read it).
+  grub-cmdline  /etc/default/grub: quiet splash + rd.lvm.vg=<vg> on LVM
+              (GRUB 10_linux supplies root= itself). Run after grub is emerged.
   dracut      /etc/dracut.conf.d/conf.conf + 99-server-setup.conf (portable;
               lvm module only for the LVM layout).
   license     /etc/portage/package.license.
   lvm-unit    /etc/systemd/system/lvm-activate-<vg>.service.
-  all         every renderer above, in the S8/S4 order.
+  all         every renderer above except grub-cmdline (that one needs
+              sys-boot/grub emerged first), in the S8/S4 order.
 
   --config FILE  NOML config (config/example.noml format).
   --device DEV   Override PRIMARY_DRIVE for the probes (layout from config).
@@ -945,6 +959,61 @@ render_kernel() {
     log "rendered /etc/kernel/cmdline ($cmdline) + cmdline.d symlink"
 }
 
+# render_grub_cmdline <root> — GRUB never reads /etc/kernel/cmdline. Its
+# 10_linux sets LINUX_ROOT_DEVICE=${GRUB_DEVICE} for an LVM root (the
+# `uses_abstraction "${GRUB_DEVICE}" lvm` branch) and appends
+# GRUB_CMDLINE_LINUX + GRUB_CMDLINE_LINUX_DEFAULT, so the parameters that
+# belong in GRUB's menu are written to /etc/default/grub:
+#   GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"  (both layouts)
+#   GRUB_CMDLINE_LINUX="rd.lvm.vg=<vg>"         (LVM)
+#   GRUB_CMDLINE_LINUX=""                       (flat; no stale rd.lvm.vg)
+# root= is deliberately NOT written here: GRUB already emits its own root=
+# and a second root= on the same command line would be ambiguous (the kernel
+# keeps the last one). Run this in S7 after sys-boot/grub is emerged, before
+# grub-mkconfig: the grub package installs /etc/default/grub under
+# CONFIG_PROTECT, so writing it in S5 would make the later merge drop a
+# ._cfg0000_ copy instead of using ours.
+render_grub_cmdline() {
+    local root=$1
+    local grub="$root/etc/default/grub"
+    local linux_default="quiet splash" linux_extra="" vg
+
+    if [ "$LVM_PRESENT" -eq 1 ]; then
+        vg=$(getval_opt lvm volume_group)
+        [ -n "$vg" ] || { fail "grub-cmdline: [LVM] is missing volume_group"; return 1; }
+        linux_extra="rd.lvm.vg=$vg"
+    fi
+
+    if ! [ -f "$grub" ]; then
+        fail "grub-cmdline: $grub does not exist (emerge sys-boot/grub first; do not create it earlier — CONFIG_PROTECT)"
+        return 1
+    fi
+
+    # Replace existing ACTIVE assignments in place (commented examples stay as
+    # comments), drop duplicate active assignments, append any missing key at
+    # the end. The whole file is rewritten atomically.
+    if ! awk -v kd='GRUB_CMDLINE_LINUX_DEFAULT' -v vd="$linux_default" \
+             -v ke='GRUB_CMDLINE_LINUX' -v ve="$linux_extra" '
+        {
+            if ($0 ~ "^[ \t]*" kd "[ \t]*=") {
+                if (!sd) { print kd "=\"" vd "\""; sd = 1 }
+                next
+            }
+            if ($0 ~ "^[ \t]*" ke "[ \t]*=") {
+                if (!se) { print ke "=\"" ve "\""; se = 1 }
+                next
+            }
+            print
+        }
+        END {
+            if (!sd) print kd "=\"" vd "\""
+            if (!se) print ke "=\"" ve "\""
+        }' "$grub" | atomic_write_from_stdin "$grub" 0644; then
+        return 1
+    fi
+    log "rendered /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT=\"$linux_default\", GRUB_CMDLINE_LINUX=\"$linux_extra\")"
+}
+
 # render_dracut <root> — configure_dracut (kernel.rs:164-187) writes
 # /etc/dracut.conf.d/conf.conf (flat root=; LVM targets use the portable
 # pin's cmdline), and configure_dracut_portable (kernel.rs:211-241) writes
@@ -1059,6 +1128,7 @@ render_entry() {
         hosts) render_hosts "$ROOT" ;;
         timezone) render_timezone "$ROOT" ;;
         kernel) render_kernel "$ROOT" ;;
+        grub-cmdline) render_grub_cmdline "$ROOT" ;;
         dracut) render_dracut "$ROOT" ;;
         license) render_license "$ROOT" ;;
         lvm-unit) render_lvm_unit "$ROOT" ;;

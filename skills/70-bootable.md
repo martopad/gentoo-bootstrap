@@ -32,6 +32,7 @@ partition; `nvme`/`loop`/`mmcblk` devices use the `p<N>` suffix,
 |---|---|---|
 | installkernel use-flags re-write | **C — guarded** | trimmed-line dedup against `$ROOT/etc/portage/package.use` (folded from the `package.use/` files when it is a directory): append each of the two lines only if no trimmed line already equals it (`make_conf.rs:312`, directory fold `make_conf.rs:281-304`). |
 | flat dracut `root=` conf | **B — convergent write** (flat layout only) | none — always (re)rendered. **Do not** add a "skip if `conf.conf` exists" probe: the Rust re-writes it every run (`orchestrator.rs:516`, `kernel.rs:164-187`) and a stale `root=` points at the wrong device → no boot. |
+| GRUB cmdline (`/etc/default/grub`) | **B — convergent write** (after `sys-boot/grub` emerge, before `grub-mkconfig`) | none — always (re)rendered via `render-config.sh … grub-cmdline`: `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"`, `GRUB_CMDLINE_LINUX="rd.lvm.vg=$VG"` on LVM (`""` on flat). GRUB's `10_linux` never reads `/etc/kernel/cmdline`; it emits `root=` itself (`/dev/mapper/<vg>-<root_lv>` for an LVM root). Do **not** render this before the GRUB emerge: the package owns `/etc/default/grub` under CONFIG_PROTECT, so an earlier copy only becomes a `._cfg0000_` file. |
 | ESP-is-vfat | **A — fact** | `lsblk -f "$EFI_DEV" -n -o FSTYPE` (host-side) → must print `vfat` (`bootloader.rs:27-38`). |
 | in-chroot EFI check | **A — fact** | `test -d /sys/firmware/efi/efivars` inside the chroot (`bootloader.rs:41-48`). |
 | `@bootstrap` registration | **C — guarded** | `scripts/bootstrap-set.sh`: an atom is appended to `$ROOT/etc/portage/sets/bootstrap`, and `@bootstrap` to `$ROOT/var/lib/portage/world_sets`, only when no trimmed line already equals it (plan §7 item 12). Runs **before** the emerge, every run. |
@@ -116,11 +117,14 @@ write (`$ROOT/etc/portage/package.use`, `kernel.rs:73-87`).
    ```
 
 2. **Flat dracut `root=` conf (B: convergent, flat layout only).**
-   *LVM layout:* nothing — `/etc/kernel/cmdline` (written in S5,
-   `orchestrator.rs:354-355`) carries the root and is symlinked into
-   `cmdline.d`; the Rust skips this write (`orchestrator.rs:511-513`).
-   **Skip the renderer here.** (The portable `99-server-setup.conf` was
-   written in S5 — do not re-render it here.)
+   *LVM layout:* nothing — the Rust skips this write
+   (`orchestrator.rs:511-513`). **Skip the renderer here.** (The portable
+   `99-server-setup.conf` was written in S5 — do not re-render it here.)
+   `/etc/kernel/cmdline` (written in S5, `orchestrator.rs:354-355`) is
+   consumed by `installkernel`'s `90-loaderentry` (systemd-boot) / UKI, **not
+   by GRUB**; GRUB's `10_linux` builds its own `root=` and the non-root
+   parameters (`rd.lvm.vg=$VG`, `quiet splash`) come from `/etc/default/grub`
+   rendered in step 6 below.
    *Flat layout:* always render `/etc/dracut.conf.d/conf.conf`:
    ```sh
    render-config.sh --config FILE "$ROOT" dracut
@@ -167,7 +171,25 @@ write (`$ROOT/etc/portage/package.use`, `kernel.rs:73-87`).
    (emerge is context-dependent — see section 6; the Rust's
    `PortageManager::install` runs a binary attempt, one retry, then a source
    build — `portage.rs:183-260`.)
-6. **`grub-install` + `EFI/BOOT/bootx64.efi` fallback (B: convergent write).**
+6. **GRUB cmdline in `/etc/default/grub` (B: convergent, after the GRUB
+   package, before `grub-mkconfig`).** Host-side render:
+   ```sh
+   render-config.sh --config FILE "$ROOT" grub-cmdline
+   ```
+   GRUB's `/etc/grub.d/10_linux` does not read `/etc/kernel/cmdline`: it
+   selects `LINUX_ROOT_DEVICE=${GRUB_DEVICE}` when the root sits on an LVM
+   abstraction (so `root=/dev/mapper/<vg>-<root_lv>` is deliberate) and
+   appends `GRUB_CMDLINE_LINUX` + `GRUB_CMDLINE_LINUX_DEFAULT`. The renderer
+   converges those two active lines in `/etc/default/grub` (comments and
+   other settings preserved, duplicates dropped, atomic write):
+   `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"` and `GRUB_CMDLINE_LINUX=
+   "rd.lvm.vg=$VG"` on LVM (`""` on flat). It writes **no** `root=` (GRUB
+   already emits one; two `root=` parameters would be ambiguous — the kernel
+   keeps the last). This step runs **after** `sys-boot/grub` is emerged
+   because that package installs `/etc/default/grub` under CONFIG_PROTECT;
+   a file written earlier would be replaced by a `._cfg0000_` copy instead of
+   being used.
+7. **`grub-install` + `EFI/BOOT/bootx64.efi` fallback (B: convergent write).**
    In-chroot, with the ESP mounted at `/efi` (`bootloader.rs:96-118`):
    ```sh
    chroot-phase.sh exec "$ROOT" -- \
@@ -183,7 +205,7 @@ write (`$ROOT/etc/portage/package.use`, `kernel.rs:73-87`).
    `/EFI/GRUB`, so the shared `grub.cfg` is still found. Ordering is
    **install → fallback → mkconfig** (the `bootloader.rs` tests assert it).
    The `bootloader-id=GRUB` label is the Rust's; keep it.
-7. **`grub-mkconfig` (B: convergent write).**
+8. **`grub-mkconfig` (B: convergent write).**
    ```sh
    chroot-phase.sh exec "$ROOT" -- 'grub-mkconfig -o /boot/grub/grub.cfg'
    ```
@@ -206,8 +228,16 @@ not need the chroot).
 - **Flat layout only:** `$ROOT/etc/dracut.conf.d/conf.conf` content is
   `kernel_cmdline="root=<flat-root-device>"` — read it back and compare against
   the config-derived device (`render_dracut` / `kernel.rs:164-187`).
-  *LVM layout:* the file may be absent/unchanged — the kernel cmdline
-  (`$ROOT/etc/kernel/cmdline`, `orchestrator.rs:354-355`) is the boot path.
+  *LVM layout:* the file may be absent/unchanged.
+- **GRUB cmdline (`/etc/default/grub` + generated menu):**
+  - `$ROOT/etc/default/grub` has exactly one active
+    `GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"` line and one active
+    `GRUB_CMDLINE_LINUX=` line: `"rd.lvm.vg=$VG"` on LVM, `""` on flat.
+  - `$ROOT/boot/grub/grub.cfg`'s `linux` lines carry GRUB's own `root=`
+    (`root=/dev/mapper/<vg>-<root_lv>` on LVM, `root=UUID=…` on flat)
+    followed by `rd.lvm.vg=$VG` (LVM) and `quiet splash` on normal entries.
+  - `/etc/kernel/cmdline` is **not** GRUB's input (it is for systemd-boot
+    loader entries / UKI); do not expect its `root=UUID` in `grub.cfg`.
 - **`@bootstrap`:** the set file lists `sys-boot/grub`; the world file does
   not.
 - **ESP still mounted:** `findmnt "$ROOT/efi"` shows the ESP.

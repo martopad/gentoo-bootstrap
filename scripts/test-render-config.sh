@@ -189,6 +189,53 @@ r kernel || fail "kernel"
 [ "$(readlink "$T/etc/cmdline.d/00-installkernel.conf")" = "/etc/kernel/cmdline" ] || fail "cmdline.d symlink"
 pass "kernel"
 
+echo "== grub-cmdline (flat: quiet splash, empty GRUB_CMDLINE_LINUX, comments kept)"
+# Before grub is emerged /etc/default/grub does not exist: fail instead of
+# pre-creating it (the grub package owns it under CONFIG_PROTECT).
+if bash "$S" --config "$CFG" "$T" grub-cmdline >/dev/null 2>&1; then
+    fail "grub-cmdline must fail when /etc/default/grub is absent"
+fi
+[ -e "$T/etc/default/grub" ] && fail "grub-cmdline must not create /etc/default/grub"
+mkdir -p "$T/etc/default"
+cat > "$T/etc/default/grub" <<'X'
+# comment kept
+GRUB_DISTRIBUTOR="Gentoo"
+#GRUB_CMDLINE_LINUX_DEFAULT=""
+#GRUB_CMDLINE_LINUX=""
+GRUB_DISABLE_LINUX_PARTUUID=false
+X
+r grub-cmdline || fail "grub-cmdline flat"
+grep -qx 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"' "$T/etc/default/grub" \
+    || fail "grub flat: GRUB_CMDLINE_LINUX_DEFAULT"
+grep -qx 'GRUB_CMDLINE_LINUX=""' "$T/etc/default/grub" \
+    || fail "grub flat: GRUB_CMDLINE_LINUX empty"
+grep -qx '# comment kept' "$T/etc/default/grub" || fail "grub flat: comment kept"
+grep -qx '#GRUB_CMDLINE_LINUX_DEFAULT=""' "$T/etc/default/grub" \
+    || fail "grub flat: commented example kept"
+r grub-cmdline || fail "grub-cmdline flat re-run"
+[ "$(grep -c '^GRUB_CMDLINE_LINUX_DEFAULT=' "$T/etc/default/grub")" -eq 1 ] \
+    || fail "grub flat: GRUB_CMDLINE_LINUX_DEFAULT once"
+[ "$(grep -c '^GRUB_CMDLINE_LINUX=' "$T/etc/default/grub")" -eq 1 ] \
+    || fail "grub flat: GRUB_CMDLINE_LINUX once"
+pass "grub-cmdline (flat)"
+
+echo "== grub-cmdline (LVM: rd.lvm.vg, active line replaced, duplicate dropped)"
+mkdir -p "$T2/etc/default"
+cat > "$T2/etc/default/grub" <<'X'
+GRUB_DISTRIBUTOR="Gentoo"
+GRUB_CMDLINE_LINUX="stale=1"
+GRUB_CMDLINE_LINUX="stale=2"
+GRUB_DISABLE_LINUX_PARTUUID=false
+X
+bash "$S" --config "$CFG_LVM" "$T2" grub-cmdline >/dev/null 2>&1 || fail "grub-cmdline lvm"
+grep -qx 'GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"' "$T2/etc/default/grub" \
+    || fail "grub lvm: GRUB_CMDLINE_LINUX_DEFAULT"
+grep -qx 'GRUB_CMDLINE_LINUX="rd.lvm.vg=no-such-vg-test"' "$T2/etc/default/grub" \
+    || fail "grub lvm: rd.lvm.vg"
+[ "$(grep -c '^GRUB_CMDLINE_LINUX=' "$T2/etc/default/grub")" -eq 1 ] \
+    || fail "grub lvm: duplicate active line dropped"
+pass "grub-cmdline (LVM)"
+
 echo "== dracut (flat conf + portable 99, both always written)"
 r dracut || fail "dracut"
 grep -qx 'kernel_cmdline="root=/dev/sda3"' "$T/etc/dracut.conf.d/conf.conf" || fail "dracut root="

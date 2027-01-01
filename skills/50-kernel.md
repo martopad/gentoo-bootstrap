@@ -114,8 +114,15 @@ Ordering is the Rust's (`orchestrator.rs:345-391`): use-flags → cmdline (LVM)
    probe is empty) and the `/etc/cmdline.d/00-installkernel.conf` symlink →
    `/etc/kernel/cmdline` (port of `configure_kernel_cmdline`,
    `kernel.rs:99-157`; the call is **LVM-only** — `orchestrator.rs:354-356`).
+   **This file is not read by GRUB**: `installkernel`'s `90-loaderentry`
+   (systemd-boot loader entries) and UKI consume it. GRUB's `10_linux` emits
+   its own `root=` (`/dev/mapper/<vg>-<root_lv>` when the root is an LVM
+   abstraction) and never consults `/etc/kernel/cmdline`; the non-root
+   parameters (`quiet splash rd.lvm.vg=$VG`) are fed to GRUB separately in S7
+   via `render-config.sh … grub-cmdline` (after `sys-boot/grub` is emerged).
    *Flat layout:* nothing — the boot `root=` lives in the dracut
-   `conf.conf` that S7 renders (`orchestrator.rs:511-517`).
+   `conf.conf` that S7 renders (`orchestrator.rs:511-517`), and GRUB emits
+   `root=UUID=…` itself; `grub-cmdline` adds `quiet splash` in S7.
 3. **Dracut portable pin (B: convergent).** Always (both layouts),
    **before** the kernel-batch emerge (`orchestrator.rs:358-363`):
    ```sh
@@ -229,8 +236,10 @@ is a command failure (stop boundary), not a verify.
 - **LVM layout:** `$ROOT/etc/kernel/cmdline` starts with `quiet splash
   rd.lvm.vg=$VG` and carries `root=UUID=<uuid>` (or the device-path fallback);
   `$ROOT/etc/cmdline.d/00-installkernel.conf` is a symlink to
-  `/etc/kernel/cmdline`. *Flat layout:* the cmdline file may be absent — the
-  S7 `conf.conf` is the boot path.
+  `/etc/kernel/cmdline`. This file feeds systemd-boot loader entries / UKI, not
+  GRUB — GRUB's parameters are rendered in S7 (`grub-cmdline`). *Flat layout:*
+  the cmdline file may be absent — the S7 `conf.conf` is the dracut default,
+  while GRUB emits `root=UUID=…` itself and `grub-cmdline` adds `quiet splash`.
 - **dracut pin:** `$ROOT/etc/dracut.conf.d/99-server-setup.conf` contains
   `hostonly="no"` (and `add_dracutmodules+=" lvm "` on LVM).
 - **`@bootstrap`:** `$ROOT/etc/portage/sets/bootstrap` lists the three
