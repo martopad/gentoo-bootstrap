@@ -1,0 +1,57 @@
+INJECTED = "injected"
+IMAGE = "/mnt/admin/stage3-amd64-systemd-20261025T170057Z.tar.xz"
+CHECKSUM = "2cb09237b11bfae3df5c11e0e1483f0b643d1f5a69297e9478903da1c1401609"
+ARGPY = "/mnt/gentoo"
+PRIMARY_DRIVE = "/dev/nvme0n1"
+# This target's stage is the 23.0 systemd variant.
+PROFILE = "default/linux/amd64/23.0/systemd"
+TIMEZONE = "UTC"
+HOSTNAME = "un100d04"
+SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP1tbt9Ybmtdr9M5toE8yxEmQURJPagUm1LCFwX416Cd my_linux_pc"
+
+global_timeout = 3600
+package_timeouts = {
+    "sys-kernel/linux-firmware" = 7200,
+}
+
+# Binhost: same mirror as un100d03 (probed on the machine: its
+# /etc/portage/binrepos.conf/gentoobinhost.conf uses this sync-uri).
+# The mirror serves only the base x86-64/ index (x86-64-v2/ and v3/ return 404),
+# so the optional v2/v3 sections are forced off.
+binhost_url = "https://mirror.netcologne.de/gentoo/releases/amd64/binpackages/23.0/x86-64/"
+binpkg_v2 = false
+binpkg_v3 = false
+
+[NETWORK]
+# Wired ethernet on the target (enp1s0, UP with a DHCP lease on the live
+# install host). No SSID/PASSWORD lines: this is not a WiFi target (a
+# present-but-empty value fails validation; delete the lines for non-WiFi).
+INTERFACE = "enp1s0"
+DHCP = true
+
+# GPT + LVM layout: ESP + a single LVM PV partition.
+[[PARTITIONS]]
+label = "efi"
+size = "1G"
+uuid = "a1b2c3d4-e5f6-4a5b-8c9d-0e1f2a3b4c5d"
+type = "efi"
+filesystem = "vfat"
+
+[[PARTITIONS]]
+label = "lvm"
+size = "0"
+uuid = "b2c3d4e5-f6a7-4b6c-9d8e-1f2a3b4c5d6e"
+type = "lvm"
+filesystem = "none"
+
+[LVM]
+volume_group = "vg00"
+swap_lv = "swap"
+# "auto": the target IS this install host (internal nvme drive), so the RAM
+# probe reads the right box (16 GiB -> Handbook §4 sizing, 4 GiB fallback).
+swap_size = "auto"
+root_lv = "root"
+root_filesystem = "xfs"
+# false: key fstab by stable PARTUUID= / UUID= rather than /dev/nvme0n1X
+# device nodes, so the fstab survives a move or re-enumeration.
+fstab_device_key = false
