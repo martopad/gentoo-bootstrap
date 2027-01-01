@@ -236,6 +236,17 @@ grep -qx 'GRUB_CMDLINE_LINUX="rd.lvm.vg=no-such-vg-test"' "$T2/etc/default/grub"
     || fail "grub lvm: duplicate active line dropped"
 pass "grub-cmdline (LVM)"
 
+echo "== lvm-unit (renamed fallback unit, not the udev transient name)"
+bash "$S" --config "$CFG_LVM" "$T2" lvm-unit >/dev/null 2>&1 || fail "lvm-unit"
+fu="$T2/etc/systemd/system/lvm-boot-activate-no-such-vg-test.service"
+[ -f "$fu" ] || fail "lvm-unit: renamed unit file"
+[ -e "$T2/etc/systemd/system/lvm-activate-no-such-vg-test.service" ] \
+    && fail "lvm-unit: old udev-colliding name must not be written"
+grep -qx 'TimeoutStartSec=90' "$fu" || fail "lvm-unit: timeout"
+grep -qx 'ExecStart=/sbin/lvm vgchange -ay no-such-vg-test' "$fu" || fail "lvm-unit: exec"
+grep -qx 'WantedBy=sysinit.target' "$fu" || fail "lvm-unit: wantedby"
+pass "lvm-unit"
+
 echo "== dracut (flat conf + portable 99, both always written)"
 r dracut || fail "dracut"
 grep -qx 'kernel_cmdline="root=/dev/sda3"' "$T/etc/dracut.conf.d/conf.conf" || fail "dracut root="

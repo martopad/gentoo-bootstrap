@@ -139,7 +139,7 @@ the `package.use` write is host-side.
    Exercises the exact tooling the first-boot udev applet path
    (`69-dm-lvm.rules` → `lvm vgchange -aay`) depends on. **Failure is a
    warning, not a stop** — record it and continue; the post-boot story is
-   bounded by S8's `lvm-activate-$VG` oneshot (90 s) + the documented
+   bounded by S8's `lvm-boot-activate-$VG` oneshot (90 s) + the documented
    un-stick procedure (kill a wedged `lvm`/`lvmpolld`, or
    `lvm vgchange -ay` from a console, `orchestrator.rs:42-45`).
 7. **Enable sshd / chronyd / serial gettys (B: unconditional `systemctl

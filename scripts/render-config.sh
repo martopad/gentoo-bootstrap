@@ -54,10 +54,16 @@
 #               99 for both, kernel.rs:211-241).
 #   license     /etc/portage/package.license — exact content
 #               (system_config.rs::configure_package_license, :78-85).
-#   lvm-unit    /etc/systemd/system/lvm-activate-<vg>.service, the LVM boot
-#               activation oneshot (system_config.rs:290-317). The unit is
+#   lvm-unit    /etc/systemd/system/lvm-boot-activate-<vg>.service, the LVM
+#               boot activation oneshot (system_config.rs:290-317). The unit is
 #               written but NOT enabled: `systemctl enable` must run inside the
-#               chroot (S8), and this script is host-side.
+#               chroot (S8), and this script is host-side. The name is
+#               deliberately NOT `lvm-activate-<vg>`: lvm2's udev rule
+#               `69-dm-lvm.rules` creates a transient unit named
+#               `lvm-activate-$VG` at boot (`systemd-run --unit ...`), and a
+#               persistent fragment with the same name makes that udev
+#               autoactivation fail (`Unit ... was already loaded or has a
+#               fragment file`) on every boot.
 #
 # ALL form-B file writes are atomic: write `<file>.tmp` in the same directory,
 # chmod, fsync (FATAL on failure), `rename` into place; on any failure the .tmp
@@ -141,7 +147,7 @@ Usage:
   dracut      /etc/dracut.conf.d/conf.conf + 99-server-setup.conf (portable;
               lvm module only for the LVM layout).
   license     /etc/portage/package.license.
-  lvm-unit    /etc/systemd/system/lvm-activate-<vg>.service.
+  lvm-unit    /etc/systemd/system/lvm-boot-activate-<vg>.service.
   all         every renderer above except grub-cmdline (that one needs
               sys-boot/grub emerged first), in the S8/S4 order.
 
@@ -1071,12 +1077,18 @@ render_license() {
 # render_lvm_unit <root> — configure_lvm_boot_activation, part 4
 # (system_config.rs:296-317): the bounded oneshot activation unit. Written but
 # NOT enabled here (systemctl enable is a chroot step, S8).
+# The filename is `lvm-boot-activate-<vg>.service`, not the Rust's
+# `lvm-activate-<vg>.service`: lvm2's /usr/lib/udev/rules.d/69-dm-lvm.rules
+# runs `systemd-run --unit lvm-activate-$VG ...`, and a persistent fragment
+# of that exact name blocks the transient unit at every boot ("Unit ...
+# was already loaded or has a fragment file"), producing an exit-1 udev
+# warning even though the fallback itself works.
 render_lvm_unit() {
     local root=$1
     local vg dest
     vg=$(getval_opt lvm volume_group)
     [ -n "$vg" ] || { fail "lvm-unit: [LVM] is missing volume_group"; return 1; }
-    dest="$root/etc/systemd/system/lvm-activate-$vg.service"
+    dest="$root/etc/systemd/system/lvm-boot-activate-$vg.service"
     ensure_parent "$dest"
     {
         printf '[Unit]\n'

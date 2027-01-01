@@ -93,13 +93,19 @@ hard constraint** (the callout at the top).
    ```sh
    render-config.sh --config FILE "$ROOT" lvm-unit
    ```
-   Renders `/etc/systemd/system/lvm-activate-$VG.service` — oneshot,
+   Renders `/etc/systemd/system/lvm-boot-activate-$VG.service` — oneshot,
    `RemainAfterExit=yes`, `TimeoutStartSec=90`,
    `ExecStart=/sbin/lvm vgchange -ay $VG`, `WantedBy=sysinit.target`
-   (`system_config.rs:296-317`).
+   (`system_config.rs:296-317`). The filename is **not** the Rust's
+   `lvm-activate-$VG.service`: lvm2's udev rule `69-dm-lvm.rules` runs
+   `systemd-run --unit lvm-activate-$VG …` for event autoactivation at boot,
+   and a persistent fragment of that exact name makes the transient unit fail
+   (`Unit … was already loaded or has a fragment file`). Renaming the
+   fallback keeps both activation paths working without an exit-1 udev
+   warning.
    *b. The three enables (B: unconditional, in-chroot):*
    ```sh
-   chroot-phase.sh exec "$ROOT" -- "systemctl enable lvm-activate-$VG.service"
+   chroot-phase.sh exec "$ROOT" -- "systemctl enable lvm-boot-activate-$VG.service"
    chroot-phase.sh exec "$ROOT" -- 'systemctl enable lvm2-lvmpolld.socket'
    chroot-phase.sh exec "$ROOT" -- 'systemctl enable lvm2-monitor'
    ```
@@ -164,8 +170,10 @@ already broken).
   `app-portage/gentoolkit`); `world_sets` has `@bootstrap`; no line of
   `$ROOT/var/lib/portage/world` names one of them. This is the system the
   owner hands over to their own sets (README, *After the install*).
-- **LVM layout:** `$ROOT/etc/systemd/system/lvm-activate-$VG.service` exists
-  with `TimeoutStartSec=90` and the `vgchange -ay $VG` `ExecStart`;
+- **LVM layout:** `$ROOT/etc/systemd/system/lvm-boot-activate-$VG.service` exists
+  with `TimeoutStartSec=90` and the `vgchange -ay $VG` `ExecStart` (and the
+  old-name `lvm-activate-$VG.service` fragment is absent — it would collide
+  with lvm2's udev transient unit);
   `systemctl is-enabled` (offline, host-side read of the symlinks under
   `$ROOT/etc/systemd/system/`) reports the unit + `lvm2-lvmpolld.socket` +
   `lvm2-monitor` enabled; `$ROOT/etc/lvm/lvm.conf` has exactly one
