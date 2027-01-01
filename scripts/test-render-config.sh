@@ -92,6 +92,7 @@ mkdir -p "$T/etc/portage"
 printf 'CHOST="x86_64-pc-linux-gnu"\nACCEPT_LICENSE="*"\n' > "$T/etc/portage/make.conf"
 r make.conf || fail "make.conf"
 grep -q 'GRUB_PLATFORMS="efi-64"' "$T/etc/portage/make.conf" || fail "GRUB_PLATFORMS"
+# shellcheck disable=SC2016  # matching the literal ${FEATURES} text in make.conf
 grep -q 'FEATURES="${FEATURES} getbinpkg binpkg-request-signature"' "$T/etc/portage/make.conf" || fail "FEATURES"
 grep -q '^CHOST="x86_64-pc-linux-gnu"$' "$T/etc/portage/make.conf" || fail "CHOST preserved"
 ! grep -q '^ACCEPT_LICENSE=' "$T/etc/portage/make.conf" || fail "stale ACCEPT_LICENSE cleared"
@@ -106,6 +107,7 @@ r make.conf || fail "make.conf (empty existing)"
 [ -n "$(head -n 1 "$T/etc/portage/make.conf")" ] \
     || fail "make.conf empty-existing: leading blank line"
 grep -q '^GRUB_PLATFORMS="efi-64"$' "$T/etc/portage/make.conf" || fail "make.conf empty-existing: GRUB_PLATFORMS"
+# shellcheck disable=SC2016  # matching the literal ${FEATURES} text in make.conf
 grep -q '^FEATURES="${FEATURES} getbinpkg binpkg-request-signature"$' "$T/etc/portage/make.conf" || fail "make.conf empty-existing: FEATURES"
 pass "make.conf (empty existing)"
 
