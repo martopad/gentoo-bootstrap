@@ -236,6 +236,59 @@ grep -qx 'GRUB_CMDLINE_LINUX="rd.lvm.vg=no-such-vg-test"' "$T2/etc/default/grub"
     || fail "grub lvm: duplicate active line dropped"
 pass "grub-cmdline (LVM)"
 
+echo "== grub-refresh (Portage hook: grub-install for both EFI images)"
+b="$T/etc/portage/bashrc"
+r grub-refresh || fail "grub-refresh"
+[ "$(stat -c '%a' "$b")" = "644" ] || fail "grub-refresh: mode"
+first=$(cat "$b")
+r grub-refresh || fail "grub-refresh re-run"
+[ "$(cat "$b")" = "$first" ] || fail "grub-refresh: re-run changed the file"
+# Call the hook the way Portage does, with stand-ins for the commands it uses.
+# hook <category/package> <ESP mounted: 0|1> <grub-install exit code> [ROOT]
+hook() {
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    env CATEGORY="${1%/*}" PN="${1#*/}" MNT="$2" RC="$3" ROOT="${4-/}" bash -c '
+        mountpoint() { [ "$*" = "-q /efi" ] && [ "$MNT" = 1 ]; }
+        grub-install() { echo "grub-install $*"; return "$RC"; }
+        einfo() { :; }
+        ewarn() { echo "ewarn: $*"; }
+        . "$1"
+        post_pkg_postinst' _ "$b"
+}
+both="grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=GRUB --no-nvram
+grub-install --target=x86_64-efi --efi-directory=/efi --removable --no-nvram"
+out=$(hook sys-boot/grub 1 0) || fail "grub-refresh: hook exit code"
+[ "$out" = "$both" ] || fail "grub-refresh: both images refreshed (got: $out)"
+out=$(hook app-misc/hello 1 0) && [ -z "$out" ] || fail "grub-refresh: other packages untouched"
+out=$(hook sys-boot/grub 1 0 /mnt/other) && [ -z "$out" ] || fail "grub-refresh: another ROOT untouched"
+out=$(hook sys-boot/grub 0 0) || fail "grub-refresh: a missing ESP must not fail the emerge"
+[[ $out == *"NOT refreshed"* && $out != *grub-install\ --target* ]] \
+    || fail "grub-refresh: a missing ESP must warn and not install (got: $out)"
+out=$(hook sys-boot/grub 1 1) || fail "grub-refresh: a failing grub-install must not fail the emerge"
+[ "$(grep -c '^ewarn: grub-install .* failed' <<< "$out")" -eq 2 ] \
+    || fail "grub-refresh: each failing grub-install warns (got: $out)"
+# The hook must refresh what S7 installs: same target, ESP and bootloader id.
+grep -q 'grub-install --target=x86_64-efi --efi-directory=/efi --bootloader-id=GRUB' \
+    "$(dirname "$S")/../skills/70-bootable.md" || fail "grub-refresh: S7 installs with other options"
+# A bashrc of the machine's owner is refused and stays as it is.
+mkdir -p "$T2/etc/portage"
+printf 'pre_src_unpack() { :; }\n' > "$T2/etc/portage/bashrc"
+if bash "$S" --config "$CFG_LVM" "$T2" grub-refresh >/dev/null 2>&1; then
+    fail "grub-refresh must refuse a bashrc it did not write"
+fi
+[ "$(cat "$T2/etc/portage/bashrc")" = 'pre_src_unpack() { :; }' ] \
+    || fail "grub-refresh: foreign bashrc changed"
+pass "grub-refresh"
+
+echo "== all (leaves the two S7 renderers out)"
+# Some renderers fail in an empty root (no zoneinfo); the others still run.
+mkdir -p "$T/all"
+bash "$S" --config "$CFG" "$T/all" all >/dev/null 2>&1
+[ -f "$T/all/etc/hostname" ] || fail "all: rendered nothing"
+[ -e "$T/all/etc/portage/bashrc" ] && fail "all must leave grub-refresh to S7"
+[ -e "$T/all/etc/default/grub" ] && fail "all must leave grub-cmdline to S7"
+pass "all"
+
 echo "== lvm-unit (renamed fallback unit, not the udev transient name)"
 bash "$S" --config "$CFG_LVM" "$T2" lvm-unit >/dev/null 2>&1 || fail "lvm-unit"
 fu="$T2/etc/systemd/system/lvm-boot-activate-no-such-vg-test.service"

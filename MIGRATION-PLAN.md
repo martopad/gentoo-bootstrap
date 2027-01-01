@@ -218,7 +218,7 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
 | S4 | `40-system` | hostname/hosts (B); fstab (B, via `render-config`); make.conf (C); binhost INI (B); `getuto` keyring (B: unconditional); package.license (B); `@world` update + depclean (converge); `cpuid2cpuflags` (C: dedup-append `package.use`); timezone (B) |
 | S5 | `50-kernel` | installkernel use-flags (C); kernel cmdline (B, LVM only); dracut portable pin (B: `99-server-setup.conf`); `@bootstrap` registration (C) + kernel-batch emerge `--oneshot` (A: vdb dirs); initramfs LVM self-heal |
 | S6 | `60-access` | **`systemd-machine-id-setup` (already idempotent — no guard needed)**; `preset-all --preset-mode=enable-only`; lvm2 use-flags (C); `@bootstrap` registration (C) + access-batch emerge `--oneshot` (converge); `ldconfig`; `probe_lvm_activation` (A: verify-only, WARN); enable sshd/chronyd + serial gettys (B: unconditional `systemctl enable`; gettys **config-driven** — a value-add over the Rust's hardcoded `ttyS0/ttyS1`); SSH key deploy (C: append-if-absent); PAM `nullok` (C: check-before-edit — a value-add; the Rust's `sed` drifts); `passwd -d root` |
-| S7 | `70-bootable` | installkernel use-flags re-write (C); **flat dracut `root=` conf (B, via `render-config` — the Rust writes it here, `orchestrator.rs:516`, not in S5)**; ESP-is-vfat check (A); in-chroot EFI check (A); `@bootstrap` registration (C) + GRUB emerge `--oneshot`; `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B) |
+| S7 | `70-bootable` | installkernel use-flags re-write (C); **flat dracut `root=` conf (B, via `render-config` — the Rust writes it here, `orchestrator.rs:516`, not in S5)**; ESP-is-vfat check (A); in-chroot EFI check (A); `@bootstrap` registration (C) + GRUB emerge `--oneshot`; `grub-install` + `EFI/BOOT/bootx64.efi` fallback (B); `grub-mkconfig` (B); GRUB refresh hook (B, via `render-config`) |
 | S8 | `80-final` | **gentoolkit maintenance FIRST (`@bootstrap` registration C, then B: unconditional converge — the *ordering* "FIRST" is the hard constraint, not a skip-gate)** → LVM boot-activation (B: 4 parts — oneshot unit + `lvm2-lvmpolld.socket` + `lvm2-monitor` + `use_lvmpolld` C) → NM keyfile (B, via `render-config`) + `systemctl disable systemd-networkd` + enable NM + `systemd-resolved` + re-point `resolv.conf` |
 
 > **S8 ordering is a hard constraint, not a style choice.** `configure_network_manager`
@@ -297,6 +297,14 @@ Else fetch + sha256 verify + `tar -xpf` into `<root>`:
     member), and a batch interrupted half-way is already selected when a
     resumed S4 depclean runs. `--oneshot` without the set would be wrong —
     that depclean would remove the finished batches.
+13. **GRUB stays current after the install** — the Rust runs `grub-install`
+    once (`bootloader.rs:96-118`) and nothing on the installed system repeats
+    it, so a later `sys-boot/grub` update never reaches the EFI images and the
+    modules in `/boot/grub`. S7 renders a `post_pkg_postinst` hook into
+    `/etc/portage/bashrc` (`render-config.sh grub-refresh`) that runs
+    `grub-install` for both images after every `sys-boot/grub` install. It has
+    to be that file: `package.env` entries only take `KEY=value` lines. A
+    `bashrc` the installer did not write is refused, not overwritten.
 
 ---
 

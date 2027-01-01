@@ -47,6 +47,12 @@
 #               AFTER sys-boot/grub is emerged: the package installs
 #               /etc/default/grub under CONFIG_PROTECT, so pre-creating it in
 #               S5 would only produce a ._cfg0000_ protected copy.
+#   grub-refresh  /etc/portage/bashrc: a Portage hook that repeats
+#               grub-install for both EFI images after every sys-boot/grub
+#               install. Without it a GRUB update never reaches the files the
+#               machine boots from: the package only replaces /usr/lib/grub.
+#               An existing bashrc this script did not write is refused, not
+#               overwritten.
 #   dracut      /etc/dracut.conf.d/conf.conf (flat root=; kernel.rs:164-187) and
 #               /etc/dracut.conf.d/99-server-setup.conf (portable pin;
 #               kernel.rs:211-241). BOTH files are always written; the `lvm`
@@ -74,7 +80,8 @@
 #
 # Usage:
 #   render-config.sh [--config FILE] root fstab|make.conf|binhost|nm|hostname|
-#                   hosts|timezone|kernel|grub-cmdline|dracut|license|lvm-unit|all
+#                   hosts|timezone|kernel|grub-cmdline|grub-refresh|dracut|
+#                   license|lvm-unit|all
 #
 #   --config FILE  NOML config (config/example.noml format). Default: the
 #                  config file passed by an env var, `CONFIG_FILE`, or the
@@ -128,7 +135,7 @@ usage() {
 Usage:
   render-config.sh [--config FILE] [--device DEV] [--iface NAME] <root> \
                     <fstab|make.conf|binhost|nm|hostname|hosts|timezone|kernel| \
-                     grub-cmdline|dracut|license|lvm-unit|all>
+                     grub-cmdline|grub-refresh|dracut|license|lvm-unit|all>
 
   fstab       /etc/fstab from blkid UUID/PARTUUID + LVM/flat layout (LVM gate:
               lvs + device-node check before any write).
@@ -144,12 +151,15 @@ Usage:
               for systemd-boot loader entries / UKI — GRUB does not read it).
   grub-cmdline  /etc/default/grub: quiet splash + rd.lvm.vg=<vg> on LVM
               (GRUB 10_linux supplies root= itself). Run after grub is emerged.
+  grub-refresh  /etc/portage/bashrc: rerun grub-install for both EFI images
+              after every sys-boot/grub install. Refuses a foreign bashrc.
   dracut      /etc/dracut.conf.d/conf.conf + 99-server-setup.conf (portable;
               lvm module only for the LVM layout).
   license     /etc/portage/package.license.
   lvm-unit    /etc/systemd/system/lvm-boot-activate-<vg>.service.
-  all         every renderer above except grub-cmdline (that one needs
-              sys-boot/grub emerged first), in the S8/S4 order.
+  all         every renderer above, in the S8/S4 order, except the two that
+              belong to S7: grub-cmdline needs sys-boot/grub emerged first, and
+              grub-refresh must not act before S7 has checked the ESP.
 
   --config FILE  NOML config (config/example.noml format).
   --device DEV   Override PRIMARY_DRIVE for the probes (layout from config).
@@ -1020,6 +1030,55 @@ render_grub_cmdline() {
     log "rendered /etc/default/grub (GRUB_CMDLINE_LINUX_DEFAULT=\"$linux_default\", GRUB_CMDLINE_LINUX=\"$linux_extra\")"
 }
 
+# render_grub_refresh <root> — not in the Rust reference (MIGRATION-PLAN.md §7
+# item 13). S7 runs grub-install once; this hook repeats it after every later
+# sys-boot/grub install, for the same two images with the same options. It has
+# to be /etc/portage/bashrc: package.env files only take KEY=value lines. The
+# machine's owner may have hooks of their own there, so a bashrc without this
+# script's first line is left alone.
+render_grub_refresh() {
+    local root=$1
+    local dest="$root/etc/portage/bashrc" first=""
+
+    if [ -s "$dest" ]; then
+        IFS= read -r first < "$dest" || true
+        if [[ $first != "# Written by gentoo-bootstrap"* ]]; then
+            fail "grub-refresh: $dest was not written by this script; merge the hook into it by hand (MIGRATION-PLAN.md §7 item 13)"
+            return 1
+        fi
+    fi
+
+    atomic_write_from_stdin "$dest" 0644 <<'EOF' || return 1
+# Written by gentoo-bootstrap (render-config). Portage sources this file for
+# every package phase, so it holds nothing but a function that checks which
+# package it is called for.
+#
+# sys-boot/grub: installing the package only replaces /usr/lib/grub and the
+# tools. The copies GRUB boots from (the two EFI images and the modules in
+# /boot/grub) stay at the old version until grub-install runs, and nothing else
+# runs it. Both images load their modules from /boot/grub, so both are
+# refreshed together. --no-nvram leaves the firmware's boot entries alone;
+# grub.cfg is not touched. LVM_SUPPRESS_FD_WARNINGS hides harmless notices
+# about file descriptors that Portage leaves open.
+post_pkg_postinst() {
+	[[ ${CATEGORY}/${PN} == sys-boot/grub ]] || return 0
+	[[ ${ROOT:-/} == / ]] || return 0
+	local efi="/efi" target
+	if ! mountpoint -q "${efi}"; then
+		ewarn "${efi} is not mounted: GRUB's EFI images and modules were NOT refreshed."
+		ewarn "Mount it and run grub-install for both the bootloader-id and --removable images."
+		return 0
+	fi
+	einfo "Refreshing the GRUB EFI images and modules under ${efi}"
+	for target in "--bootloader-id=GRUB" "--removable"; do
+		LVM_SUPPRESS_FD_WARNINGS=1 grub-install --target=x86_64-efi --efi-directory="${efi}" "${target}" --no-nvram \
+			|| ewarn "grub-install ${target} failed: re-run it by hand before the next reboot"
+	done
+}
+EOF
+    log "rendered /etc/portage/bashrc (grub-install after every sys-boot/grub install)"
+}
+
 # render_dracut <root> — configure_dracut (kernel.rs:164-187) writes
 # /etc/dracut.conf.d/conf.conf (flat root=; LVM targets use the portable
 # pin's cmdline), and configure_dracut_portable (kernel.rs:211-241) writes
@@ -1141,6 +1200,7 @@ render_entry() {
         timezone) render_timezone "$ROOT" ;;
         kernel) render_kernel "$ROOT" ;;
         grub-cmdline) render_grub_cmdline "$ROOT" ;;
+        grub-refresh) render_grub_refresh "$ROOT" ;;
         dracut) render_dracut "$ROOT" ;;
         license) render_license "$ROOT" ;;
         lvm-unit) render_lvm_unit "$ROOT" ;;

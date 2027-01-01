@@ -3,9 +3,11 @@
 Stage `70-bootable`. **In-chroot** (the bootloader commands run inside
 `$ROOT`; the ESP/vfat checks read the host-visible ESP). Makes the target
 bootable: pins the installkernel USE flags, writes the flat-target dracut
-`root=` conf, asserts the ESP/EFI prerequisites, installs GRUB to the ESP, and
-regenerates the boot menu. Ports the Rust `InstallationPhase::BootableSystem`
-phase (`orchestrator.rs:488-543`).
+`root=` conf, asserts the ESP/EFI prerequisites, installs GRUB to the ESP,
+regenerates the boot menu, and leaves a Portage hook that repeats the GRUB
+install after later GRUB updates. Ports the Rust
+`InstallationPhase::BootableSystem` phase (`orchestrator.rs:488-543`); the hook
+is an addition (plan §7 item 13).
 
 Variables (from the config `FILE`): `$ROOT` = `ARGPY`, `$DEV` =
 `PRIMARY_DRIVE`, `$VG` = `[LVM].volume_group` (LVM layout only), and
@@ -39,6 +41,7 @@ partition; `nvme`/`loop`/`mmcblk` devices use the `p<N>` suffix,
 | GRUB package emerge | converge (not A/B/C) | none — `emerge --oneshot` re-merges convergently; the set keeps it selected. |
 | `grub-install` + `EFI/BOOT/bootx64.efi` fallback | **B — convergent write** | none — `grub-install` is idempotent (rewrites the image + NVRAM entry) and the fallback copy always re-copies `grubx64.efi` (`bootloader.rs:96-118`). |
 | `grub-mkconfig` | **B — convergent write** | none — regenerate the boot menu every run (`bootloader.rs:121-124`). |
+| GRUB refresh hook (`/etc/portage/bashrc`) | **B — convergent write** | none for the installer's own file — always (re)rendered via `render-config.sh … grub-refresh`. A `bashrc` the installer did not write is refused, not overwritten: the owner may keep other hooks in it. |
 
 The form-A checks are **assertions, not skips**: they abort the stage on a bad
 fact. They never replace a form-B write.
@@ -210,6 +213,25 @@ write (`$ROOT/etc/portage/package.use`, `kernel.rs:73-87`).
    chroot-phase.sh exec "$ROOT" -- 'grub-mkconfig -o /boot/grub/grub.cfg'
    ```
    (`bootloader.rs:120-124`.) Regenerates `/boot/grub/grub.cfg` every run.
+9. **GRUB refresh hook (B: convergent, last).** Host-side render:
+   ```sh
+   render-config.sh --config FILE "$ROOT" grub-refresh
+   ```
+   Step 7 runs `grub-install` once, but the machine will get GRUB updates, and
+   a `sys-boot/grub` update only replaces the package's own files
+   (`/usr/lib/grub`, the tools). The copies GRUB boots from, the two EFI images
+   and the modules in `/boot/grub`, stay at the old version, and
+   `installkernel`'s grub flag only regenerates `grub.cfg`. The hook
+   (`post_pkg_postinst` in `/etc/portage/bashrc`) repeats `grub-install` for
+   `EFI/GRUB` and, with `--removable`, for `EFI/BOOT` after every
+   `sys-boot/grub` install. It uses `--no-nvram`, so the firmware's boot
+   entries stay as step 7 left them. When `/efi` is not mounted it warns and
+   lets the emerge finish.
+   Render it here and not earlier (`render-config.sh … all` leaves it out): S5
+   can already pull in `sys-boot/grub` through `installkernel`'s grub flag, and
+   the hook would then write to an ESP that steps 3 and 4 have not checked.
+   When S7 runs again, the hook already fires in step 5. That is harmless:
+   step 7 repeats it and adds the NVRAM entry.
 
 ## 5. Verify
 
@@ -238,6 +260,9 @@ not need the chroot).
     followed by `rd.lvm.vg=$VG` (LVM) and `quiet splash` on normal entries.
   - `/etc/kernel/cmdline` is **not** GRUB's input (it is for systemd-boot
     loader entries / UKI); do not expect its `root=UUID` in `grub.cfg`.
+- **GRUB refresh hook:** `$ROOT/etc/portage/bashrc` starts with
+  `# Written by gentoo-bootstrap` and defines `post_pkg_postinst` for
+  `sys-boot/grub`, with the `--efi-directory` and `--bootloader-id` of step 7.
 - **`@bootstrap`:** the set file lists `sys-boot/grub`; the world file does
   not.
 - **ESP still mounted:** `findmnt "$ROOT/efi"` shows the ESP.
@@ -263,6 +288,9 @@ can read it.
 - A failed form-A *assertion* (ESP not `vfat`, `/sys/firmware/efi/efivars`
   absent) → **stop**: fix the ESP (S1) or the chroot `sys` mount (`begin`) —
   never proceed to the GRUB writes against a non-vfat ESP or an unmounted EFI.
+- `grub-refresh` refuses an existing `/etc/portage/bashrc` → the machine boots
+  without the hook, so this does not block S8. Merge `post_pkg_postinst` into
+  that file by hand, or report it.
 - **emerge context:** GRUB is installed via the Rust's
   binary-first-then-retry-then-source sequence (`portage.rs:183-260`). A
   binary attempt failing twice is a normal fallback, not a stop; a source-build
